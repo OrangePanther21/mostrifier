@@ -20,6 +20,7 @@ import { DailySummaryScheduler, resolveAllowedNodes } from '../scheduler/dailySu
 import { OrderRepository } from '../storage/orderRepo.js';
 import { StatsRepository } from '../storage/statsRepo.js';
 import { LogEntry, logger } from '../utils/logger.js';
+import { APP_VERSION } from '../utils/version.js';
 
 const log = logger.child('web');
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -143,6 +144,7 @@ export class WebServer {
       const connectedRelays = relays.filter((r) => r.connected).length;
       res.json({
         status: 'ok',
+        version: APP_VERSION,
         uptimeSeconds: Math.floor(process.uptime()),
         botEnabled: this.deps.configStore.get().botEnabled,
         relaysConnected: connectedRelays,
@@ -164,6 +166,7 @@ export class WebServer {
       }
 
       res.json({
+        version: APP_VERSION,
         botEnabled: cfg.botEnabled,
         isFirstRun: this.deps.configStore.getIsFirstRun(),
         isReconciling: this.deps.monitor.isReconciling(),

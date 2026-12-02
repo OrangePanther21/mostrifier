@@ -102,6 +102,10 @@ function renderStatus() {
   const st = state.status;
   if (!st) return;
 
+  if (st.version) {
+    $('app-version').textContent = `⚡ v${st.version}`;
+  }
+
   const connectedRelays = st.relays.filter((r) => r.connected).length;
   const relayDot = connectedRelays > 0 ? 'ok' : 'err';
   $('relay-pill').innerHTML = `<span class="status-dot ${relayDot}"></span> Relays: ${connectedRelays}/${st.relays.length}`;

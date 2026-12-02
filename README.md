@@ -35,6 +35,12 @@ cp .env.example .env
 docker compose up -d
 ```
 
+To update later (your SQLite database and WhatsApp Linked Device session persist in `./data`):
+
+```bash
+docker compose pull && docker compose up -d
+```
+
 The container binds strictly to `127.0.0.1:12598` on the VPS loopback interface. To access the Web UI privately from your computer, open an encrypted SSH tunnel:
 
 ```bash

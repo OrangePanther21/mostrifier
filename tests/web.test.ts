@@ -56,7 +56,9 @@ describe('Web Server API Integration', () => {
   it('serves /api/health, /api/status, /api/nodes, and /api/config', async () => {
     const health = await (await fetch(`${baseUrl}/api/health`)).json();
     expect(health.status).toBe('ok');
+    expect(health.version).toMatch(/^\d+\.\d+\.\d+/);
     expect(health.relaysConnected).toBe(1);
+    expect(db.getSchemaVersion()).toBe(1);
 
     const nodes = await (await fetch(`${baseUrl}/api/nodes`)).json();
     expect(nodes.length).toBeGreaterThanOrEqual(2);
