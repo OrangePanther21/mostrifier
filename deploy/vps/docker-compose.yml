@@ -1,0 +1,33 @@
+# VPS deployment co-located alongside a Mostro node.
+# Security model (ThunderHub-style):
+# - Binds strictly to 127.0.0.1:12598 on the VPS host (never exposed to the public internet).
+# - Access the Web UI privately from your laptop via an encrypted SSH tunnel:
+#     ssh -N -L 127.0.0.1:12598:127.0.0.1:12598 user@your-vps-ip
+#   Then open http://127.0.0.1:12598 in your browser.
+
+services:
+  mostrifier:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: orangepanther21/mostrifier:1.0.0
+    container_name: mostrifier
+    restart: unless-stopped
+    ports:
+      # Loopback-only binding on the VPS!
+      - "127.0.0.1:12598:12598"
+    volumes:
+      - ./data:/data
+    environment:
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: 12598
+      DATA_DIR: /data
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      NOSTR_RELAYS: ${NOSTR_RELAYS:-wss://relay.mostro.network,wss://nos.lol,wss://relay.damus.io}
+      ALLOW_LOCAL_RELAYS: ${ALLOW_LOCAL_RELAYS:-false}
+      MOSTRO_NODES: ${MOSTRO_NODES:-}
+      ORDER_LINK_TEMPLATE: ${ORDER_LINK_TEMPLATE:-https://mostro.network/app/#/order_link?link={mostroLink}}
+      WHATSAPP_ENABLED: ${WHATSAPP_ENABLED:-true}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+    # Optional: keep memory footprint tightly bounded alongside mostrod + LND
+    mem_limit: 256m

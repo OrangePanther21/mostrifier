@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mostrifier — Mostro P2P Order Book Alerts</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Manrope:wght@500;600;700&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar (Mostro App Drawer style) -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-logo">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <path d="M13 2L4.5 13.5H11.5L10.5 22L19.5 10.5H12.5L13 2Z" fill="#92D64F"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">Mostrifier</div>
+          <div class="brand-tagline">Nostr P2P Order Alerts</div>
+        </div>
+      </div>
+
+      <div class="brand-divider"></div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-tab="overview">
+          <span class="nav-icon-tile">⚡</span>
+          <span>Overview</span>
+          <span class="nav-badge" id="nav-orders-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="channels">
+          <span class="nav-icon-tile">💬</span>
+          <span>Channels</span>
+          <span class="nav-badge" id="nav-channels-count">0/2</span>
+        </button>
+        <button class="nav-item" data-tab="routes">
+          <span class="nav-icon-tile">🔀</span>
+          <span>Routes &amp; Alerts</span>
+          <span class="nav-badge" id="nav-routes-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="nodes">
+          <span class="nav-icon-tile">🧌</span>
+          <span>Nodes &amp; Relays</span>
+          <span class="nav-badge" id="nav-nodes-count">0</span>
+        </button>
+        <button class="nav-item" data-tab="summary">
+          <span class="nav-icon-tile">📊</span>
+          <span>Daily Summary</span>
+        </button>
+        <button class="nav-item" data-tab="settings">
+          <span class="nav-icon-tile">⚙️</span>
+          <span>Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <span>Mostro NIP-69</span>
+        <button class="btn btn-secondary btn-sm" id="theme-toggle" title="Toggle Dark/Light Theme">☀️ Light</button>
+      </div>
+    </aside>
+
+    <!-- Main Area -->
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="btn btn-secondary btn-icon mobile-menu-btn" id="mobile-menu-btn" aria-label="Menu">☰</button>
+          <h1 class="topbar-title" id="page-title">Overview</h1>
+        </div>
+        <div class="topbar-right">
+          <span class="chip" id="relay-pill"><span class="status-dot"></span> Relays: 0/0</span>
+          <span class="chip" id="bot-status-pill"><span class="status-dot warn"></span> Paused</span>
+          <button class="btn btn-primary btn-sm" id="bot-toggle-btn">▶ Start Bot</button>
+        </div>
+      </header>
+
+      <main class="content">
+        <!-- OVERVIEW TAB -->
+        <section class="tab-panel active" id="tab-overview">
+          <div class="stats-grid">
+            <div class="stat-card">
+              <span class="stat-label">Active Pending Orders</span>
+              <span class="stat-value" id="stat-pending">0</span>
+              <span class="stat-meta" id="stat-reconcile">Next sync: —</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">Orders Seen (24h)</span>
+              <span class="stat-value" id="stat-24h">0</span>
+              <span class="stat-meta">Deduplicated across relays</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">Discovered Mostro Nodes</span>
+              <span class="stat-value" id="stat-nodes">0</span>
+              <span class="stat-meta" id="stat-monitor-mode">Monitoring all nodes</span>
+            </div>
+            <div class="stat-card">
+              <span class="stat-label">Active Routes</span>
+              <span class="stat-value" id="stat-routes">0</span>
+              <span class="stat-meta">Parallel multi-channel fan-out</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Live Pending Orders</h2>
+                <p class="card-subtitle">Real-time NIP-69 (kind 38383) orders tracked from Mostro relays</p>
+              </div>
+              <button class="btn btn-secondary btn-sm" id="reconcile-btn">↻ Reconcile Now</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Side</th>
+                    <th>Amount</th>
+                    <th>Premium</th>
+                    <th>Payment</th>
+                    <th>Mostro Node</th>
+                    <th>Expires</th>
+                  </tr>
+                </thead>
+                <tbody id="orders-tbody">
+                  <tr><td colspan="6" class="empty-state">Waiting for pending Mostro orders...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Live Activity Logs</h2>
+                <p class="card-subtitle">Real-time stream of relay events, dispatches, and auto-deletions</p>
+              </div>
+            </div>
+            <div class="console-box" id="logs-console"></div>
+          </div>
+        </section>
+
+        <!-- CHANNELS TAB -->
+        <section class="tab-panel" id="tab-channels">
+          <div class="grid-2">
+            <!-- WhatsApp Card -->
+            <div class="card card-highlight">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">WhatsApp (Baileys)</h2>
+                  <p class="card-subtitle">Lightweight WebSocket Linked Device — zero Chromium, no paid API</p>
+                </div>
+                <span class="chip" id="wa-state-chip">Disabled</span>
+              </div>
+
+              <div class="switch-row" style="margin-bottom: 14px;">
+                <span class="switch-label">Enable WhatsApp Channel</span>
+                <label class="switch">
+                  <input type="checkbox" id="wa-enabled">
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div id="wa-account-info" class="form-hint" style="margin-bottom: 12px;"></div>
+
+              <div class="qr-box" id="wa-qr-box" style="display: none;">
+                <p style="font-size: 0.86rem; color: var(--text-muted); text-align: center;">
+                  Open WhatsApp → <strong>Linked Devices</strong> → <strong>Link a Device</strong> and scan:
+                </p>
+                <img id="wa-qr-img" src="" alt="WhatsApp QR Code">
+              </div>
+
+              <div style="display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap;">
+                <button class="btn btn-primary btn-sm" id="save-wa-btn">Save WhatsApp Settings</button>
+                <button class="btn btn-danger btn-sm" id="wa-logout-btn">Reset Session / New QR</button>
+              </div>
+            </div>
+
+            <!-- Telegram Card -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Telegram Bot</h2>
+                  <p class="card-subtitle">Broadcast to channels/groups with inline "Take Order" buttons</p>
+                </div>
+                <span class="chip" id="tg-state-chip">Disabled</span>
+              </div>
+
+              <div class="switch-row" style="margin-bottom: 14px;">
+                <span class="switch-label">Enable Telegram Channel</span>
+                <label class="switch">
+                  <input type="checkbox" id="tg-enabled">
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="form-group" style="margin-bottom: 14px;">
+                <label for="tg-token">Bot Token (from @BotFather)</label>
+                <input type="password" id="tg-token" placeholder="123456789:ABCdef...">
+                <span class="form-hint" id="tg-token-hint">Leave blank to keep existing saved token.</span>
+              </div>
+
+              <div id="tg-account-info" class="form-hint" style="margin-bottom: 12px;"></div>
+
+              <button class="btn btn-primary btn-sm" id="save-tg-btn">Save &amp; Connect Telegram</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Extensible Multi-Channel Architecture</h2>
+                <p class="card-subtitle">WhatsApp and Telegram run in parallel today; Signal &amp; Nostr DM adapters plug into the same NotificationChannel interface.</p>
+              </div>
+              <span class="chip chip-yellow">Signal / Nostr DM Ready</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ROUTES TAB -->
+        <section class="tab-panel" id="tab-routes">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Notification Routes</h2>
+                <p class="card-subtitle">Route specific currencies, Mostro nodes, or buy/sell sides to any WhatsApp group/contact or Telegram channel in parallel.</p>
+              </div>
+              <button class="btn btn-primary btn-sm" id="add-route-btn">+ Add Route</button>
+            </div>
+            <div class="list-stack" id="routes-list">
+              <div class="empty-state">No routes configured yet. Click "+ Add Route" to send alerts to WhatsApp or Telegram.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- NODES & RELAYS TAB -->
+        <section class="tab-panel" id="tab-nodes">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Mostro Nodes</h2>
+                <p class="card-subtitle">Auto-discovered via kind 38385/0 events. Monitor all nodes or pin specific npubs (e.g., your own VPS node).</p>
+              </div>
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <select id="node-monitor-mode" style="width: auto;">
+                  <option value="all">Monitor All Discovered Nodes</option>
+                  <option value="selected">Monitor Selected Nodes Only</option>
+                </select>
+                <button class="btn btn-primary btn-sm" id="save-node-mode-btn">Save Mode</button>
+              </div>
+            </div>
+
+            <div class="form-grid" style="margin-bottom: 18px; align-items: end;">
+              <div class="form-group">
+                <label for="custom-node-npub">Pin Custom Mostro Node (npub or hex pubkey)</label>
+                <input type="text" id="custom-node-npub" class="mono" placeholder="npub1...">
+              </div>
+              <div class="form-group">
+                <label for="custom-node-name">Label (optional)</label>
+                <input type="text" id="custom-node-name" placeholder="My Mostro Node">
+              </div>
+              <div>
+                <button class="btn btn-secondary" id="add-node-btn" style="width: 100%;">+ Pin Node</button>
+              </div>
+            </div>
+
+            <div class="list-stack" id="nodes-list">
+              <div class="empty-state">Discovering Mostro nodes from Nostr relays...</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Nostr Relays</h2>
+                <p class="card-subtitle">Bootstrap relays used for discovery &amp; subscriptions (node NIP-65 relays are also queried automatically).</p>
+              </div>
+            </div>
+
+            <div class="list-stack" id="relays-status-list" style="margin-bottom: 16px;"></div>
+
+            <div class="form-group" style="margin-bottom: 12px;">
+              <label for="relays-textarea">Bootstrap Relay URLs (one per line, wss://)</label>
+              <textarea id="relays-textarea" class="mono" rows="4"></textarea>
+            </div>
+            <div class="switch-row" style="margin-bottom: 14px;">
+              <span class="switch-label">Allow Local / Private ws:// Relays (for co-located VPS relay)</span>
+              <label class="switch">
+                <input type="checkbox" id="allow-local-relays">
+                <span class="slider"></span>
+              </label>
+            </div>
+            <button class="btn btn-primary btn-sm" id="save-relays-btn">Save &amp; Reconnect Relays</button>
+          </div>
+        </section>
+
+        <!-- DAILY SUMMARY TAB -->
+        <section class="tab-panel" id="tab-summary">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Daily Summary Schedule</h2>
+                  <p class="card-subtitle">Sent to all enabled routes with "Daily Summary" toggled on</p>
+                </div>
+              </div>
+
+              <div class="list-stack">
+                <div class="switch-row">
+                  <span class="switch-label">Enable Daily Summary</span>
+                  <label class="switch">
+                    <input type="checkbox" id="ds-enabled">
+                    <span class="slider"></span>
+                  </label>
+                </div>
+
+                <div class="form-grid">
+                  <div class="form-group">
+                    <label for="ds-time">Send Time (24h)</label>
+                    <input type="time" id="ds-time" value="09:00">
+                  </div>
+                  <div class="form-group">
+                    <label for="ds-timezone">Timezone</label>
+                    <select id="ds-timezone"></select>
+                  </div>
+                  <div class="form-group">
+                    <label for="ds-max-currencies">Max Currencies Shown</label>
+                    <input type="number" id="ds-max-currencies" min="1" max="10" value="3">
+                    <span class="form-hint">Top currencies by 24h volume (default 3 to keep messages compact)</span>
+                  </div>
+                </div>
+
+                <div class="switch-row">
+                  <span class="switch-label">Include BTC Price (Mostro kind 30078 / Yadio)</span>
+                  <label class="switch"><input type="checkbox" id="ds-sec-price"><span class="slider"></span></label>
+                </div>
+                <div class="switch-row">
+                  <span class="switch-label">Include 24h Price Movement</span>
+                  <label class="switch"><input type="checkbox" id="ds-sec-move"><span class="slider"></span></label>
+                </div>
+                <div class="switch-row">
+                  <span class="switch-label">Include 24h Offer Statistics &amp; Volume</span>
+                  <label class="switch"><input type="checkbox" id="ds-sec-offers"><span class="slider"></span></label>
+                </div>
+                <div class="switch-row">
+                  <span class="switch-label">Include Average Buy/Sell Premiums</span>
+                  <label class="switch"><input type="checkbox" id="ds-sec-premium"><span class="slider"></span></label>
+                </div>
+                <div class="switch-row">
+                  <span class="switch-label">Include Mostro Node Health</span>
+                  <label class="switch"><input type="checkbox" id="ds-sec-health"><span class="slider"></span></label>
+                </div>
+
+                <div class="form-group">
+                  <label for="ds-closing-mode">Closing Message Mode</label>
+                  <select id="ds-closing-mode">
+                    <option value="none">None</option>
+                    <option value="fixed">Fixed custom message</option>
+                    <option value="random">Random from pool</option>
+                  </select>
+                </div>
+
+                <div class="form-group" id="ds-fixed-group" style="display: none;">
+                  <label for="ds-closing-msg">Custom Closing Message</label>
+                  <input type="text" id="ds-closing-msg" placeholder="Stay humble, stack sats! ⚡">
+                </div>
+
+                <div class="form-group" id="ds-random-group" style="display: none;">
+                  <label for="ds-random-msgs">Random Messages (one per line)</label>
+                  <textarea id="ds-random-msgs" rows="4"></textarea>
+                </div>
+
+                <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                  <button class="btn btn-primary btn-sm" id="save-summary-btn">Save Summary Settings</button>
+                  <button class="btn btn-secondary btn-sm" id="test-summary-btn">Send Test Summary Now</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Live Message Preview</h2>
+                  <p class="card-subtitle">Preview updates as you toggle sections</p>
+                </div>
+                <select id="ds-preview-lang" style="width: auto;">
+                  <option value="EN">English</option>
+                  <option value="ES">Español</option>
+                </select>
+              </div>
+              <div class="console-box" id="ds-preview-box">Loading preview...</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SETTINGS TAB -->
+        <section class="tab-panel" id="tab-settings">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">General &amp; Order Link Settings</h2>
+                <p class="card-subtitle">Default deep link and reconciliation frequency</p>
+              </div>
+            </div>
+
+            <div class="form-grid" style="margin-bottom: 16px;">
+              <div class="form-group">
+                <label for="set-reconcile">Reconciliation Interval (minutes)</label>
+                <input type="number" id="set-reconcile" min="1" max="120" value="5">
+                <span class="form-hint">Live subscriptions fire immediately; reconciliation catches NIP-40 expirations and missed events.</span>
+              </div>
+              <div class="form-group">
+                <label for="set-link-template">Order Deep Link Template</label>
+                <input type="text" id="set-link-template" class="mono" placeholder="https://mostro.network/app/#/order_link?link={mostroLink}">
+                <span class="form-hint">Placeholders: <code>{mostroLink}</code> (URL-encoded <code>mostro:</code> URI), <code>{orderId}</code>, <code>{nodePubkey}</code>, <code>{nodeNpub}</code>. Leave blank to omit links.</span>
+              </div>
+            </div>
+
+            <button class="btn btn-primary btn-sm" id="save-general-btn">Save General Settings</button>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Maintenance</h2>
+                <p class="card-subtitle">Reset tracked orders or 24-hour rolling statistics</p>
+              </div>
+            </div>
+            <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+              <button class="btn btn-danger btn-sm" id="clear-orders-btn">Clear Tracked Order History</button>
+              <button class="btn btn-danger btn-sm" id="reset-stats-btn">Reset 24h Statistics</button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Route Editor Modal -->
+  <div class="modal-backdrop" id="route-modal">
+    <div class="modal">
+      <div class="card-header" style="margin-bottom: 0;">
+        <h2 class="card-title" id="route-modal-title">Add Notification Route</h2>
+        <button class="btn btn-secondary btn-sm" id="close-route-modal">✕</button>
+      </div>
+
+      <input type="hidden" id="rm-id">
+
+      <div class="form-grid">
+        <div class="form-group">
+          <label for="rm-name">Route Name</label>
+          <input type="text" id="rm-name" placeholder="e.g. EUR Community Group">
+        </div>
+        <div class="form-group">
+          <label for="rm-channel">Channel</label>
+          <select id="rm-channel">
+            <option value="whatsapp">WhatsApp</option>
+            <option value="telegram">Telegram</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- WhatsApp target fields -->
+      <div id="rm-wa-section" class="list-stack">
+        <div class="form-group">
+          <label for="rm-wa-kind">WhatsApp Destination Type</label>
+          <select id="rm-wa-kind">
+            <option value="group">WhatsApp Group</option>
+            <option value="contact">WhatsApp Contact</option>
+          </select>
+        </div>
+
+        <div id="rm-wa-group-fields" class="form-grid">
+          <div class="form-group">
+            <label for="rm-wa-group-select">Select Connected Group</label>
+            <select id="rm-wa-group-select">
+              <option value="">-- Enter manually or refresh --</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="rm-wa-group-name">Or Group Name / JID</label>
+            <input type="text" id="rm-wa-group-name" placeholder="Exact group name">
+          </div>
+        </div>
+
+        <div id="rm-wa-contact-fields" class="form-grid" style="display: none;">
+          <div class="form-group">
+            <label for="rm-wa-cc">Country Code</label>
+            <select id="rm-wa-cc"></select>
+          </div>
+          <div class="form-group">
+            <label for="rm-wa-phone">Phone Number (digits only)</label>
+            <input type="text" id="rm-wa-phone" placeholder="600123456">
+          </div>
+        </div>
+      </div>
+
+      <!-- Telegram target fields -->
+      <div id="rm-tg-section" style="display: none;">
+        <div class="form-group">
+          <label for="rm-tg-chat">Telegram Channel / Group / Chat ID</label>
+          <input type="text" id="rm-tg-chat" class="mono" placeholder="@mychannel or -1001234567890">
+          <span class="form-hint">Add your bot as admin with Post &amp; Delete rights for channels/groups.</span>
+        </div>
+      </div>
+
+      <div class="form-grid">
+        <div class="form-group">
+          <label for="rm-side">Order Side</label>
+          <select id="rm-side">
+            <option value="all">Both BUY &amp; SELL</option>
+            <option value="buy">BUY orders only</option>
+            <option value="sell">SELL orders only</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="rm-lang">Message Language</label>
+          <select id="rm-lang">
+            <option value="EN">English (EN)</option>
+            <option value="ES">Español (ES)</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>Currencies (leave all unselected for ALL currencies)</label>
+        <div class="pill-picker" id="rm-currencies"></div>
+      </div>
+
+      <div class="form-group">
+        <label for="rm-link-override">Order Link Override (optional)</label>
+        <input type="text" id="rm-link-override" class="mono" placeholder="Leave empty to use global template">
+      </div>
+
+      <div class="switch-row">
+        <span class="switch-label">Auto-delete message when order is taken/canceled/expired</span>
+        <label class="switch"><input type="checkbox" id="rm-delete-inactive" checked><span class="slider"></span></label>
+      </div>
+      <div class="switch-row">
+        <span class="switch-label">Receive Daily Summary on this route</span>
+        <label class="switch"><input type="checkbox" id="rm-daily-summary" checked><span class="slider"></span></label>
+      </div>
+      <div class="switch-row">
+        <span class="switch-label">Route Enabled</span>
+        <label class="switch"><input type="checkbox" id="rm-enabled" checked><span class="slider"></span></label>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-secondary btn-sm" id="rm-test-btn">Send Test</button>
+        <button class="btn btn-primary btn-sm" id="rm-save-btn">Save Route</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toast-stack"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

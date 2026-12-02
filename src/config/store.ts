@@ -1,0 +1,178 @@
+import { EventEmitter } from 'events';
+import { nip19 } from 'nostr-tools';
+import { AppDatabase } from '../storage/db.js';
+import { AppConfig, AppConfigSchema } from './schema.js';
+import { logger } from '../utils/logger.js';
+
+const log = logger.child('config');
+const CONFIG_KEY = 'app_config';
+
+export function normalizePubkey(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  if (/^[0-9a-f]{64}$/i.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  if (trimmed.startsWith('npub1')) {
+    try {
+      const decoded = nip19.decode(trimmed);
+      if (decoded.type === 'npub' && typeof decoded.data === 'string') {
+        return decoded.data.toLowerCase();
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function pubkeyToNpub(hexPubkey: string): string {
+  try {
+    return nip19.npubEncode(hexPubkey.toLowerCase());
+  } catch {
+    return hexPubkey;
+  }
+}
+
+export class ConfigStore extends EventEmitter {
+  private config: AppConfig;
+  private isFirstRun = false;
+
+  constructor(private readonly database: AppDatabase) {
+    super();
+    this.config = this.load();
+  }
+
+  private buildEnvDefaults(): AppConfig {
+    const relaysEnv = process.env.NOSTR_RELAYS
+      ? process.env.NOSTR_RELAYS.split(',').map((s) => s.trim()).filter(Boolean)
+      : undefined;
+
+    const nodesEnv = process.env.MOSTRO_NODES
+      ? process.env.MOSTRO_NODES.split(',')
+          .map((s) => normalizePubkey(s))
+          .filter((s): s is string => Boolean(s))
+      : [];
+
+    const reconcileMinutes = process.env.RECONCILE_INTERVAL_MINUTES
+      ? parseInt(process.env.RECONCILE_INTERVAL_MINUTES, 10)
+      : 5;
+
+    const telegramToken = process.env.TELEGRAM_BOT_TOKEN || '';
+    const whatsappEnabled = process.env.WHATSAPP_ENABLED !== 'false';
+
+    return AppConfigSchema.parse({
+      botEnabled: process.env.BOT_ENABLED === 'true',
+      reconcileIntervalMinutes: Number.isFinite(reconcileMinutes) ? Math.max(1, reconcileMinutes) : 5,
+      orderLinkTemplate:
+        process.env.ORDER_LINK_TEMPLATE || 'https://mostro.network/app/#/order_link?link={mostroLink}',
+      relays: relaysEnv && relaysEnv.length > 0 ? relaysEnv : undefined,
+      allowLocalRelays: process.env.ALLOW_LOCAL_RELAYS === 'true',
+      nodeMonitorMode: nodesEnv.length > 0 ? 'selected' : 'all',
+      selectedNodes: nodesEnv,
+      channels: {
+        whatsapp: { enabled: whatsappEnabled },
+        telegram: {
+          enabled: Boolean(telegramToken),
+          botToken: telegramToken
+        }
+      },
+      routes: [],
+      dailySummary: {}
+    });
+  }
+
+  private load(): AppConfig {
+    const row = this.database.db
+      .prepare('SELECT value FROM kv_config WHERE key = ?')
+      .get(CONFIG_KEY) as { value: string } | undefined;
+
+    if (!row) {
+      this.isFirstRun = true;
+      const defaults = this.buildEnvDefaults();
+      log.info('No saved configuration found — using environment defaults (first run)');
+      return defaults;
+    }
+
+    try {
+      const parsedJson = JSON.parse(row.value);
+      const parsed = AppConfigSchema.parse(parsedJson);
+      this.isFirstRun = false;
+      return parsed;
+    } catch (err) {
+      log.warn('Failed to parse saved config, falling back to defaults', {
+        error: err instanceof Error ? err.message : String(err)
+      });
+      this.isFirstRun = true;
+      return this.buildEnvDefaults();
+    }
+  }
+
+  get(): AppConfig {
+    return this.config;
+  }
+
+  getIsFirstRun(): boolean {
+    return this.isFirstRun;
+  }
+
+  update(patch: Partial<AppConfig>): AppConfig {
+    const merged = {
+      ...this.config,
+      ...patch,
+      channels: patch.channels
+        ? {
+            whatsapp: { ...this.config.channels.whatsapp, ...patch.channels.whatsapp },
+            telegram: { ...this.config.channels.telegram, ...patch.channels.telegram }
+          }
+        : this.config.channels,
+      dailySummary: patch.dailySummary
+        ? {
+            ...this.config.dailySummary,
+            ...patch.dailySummary,
+            sections: patch.dailySummary.sections
+              ? { ...this.config.dailySummary.sections, ...patch.dailySummary.sections }
+              : this.config.dailySummary.sections
+          }
+        : this.config.dailySummary
+    };
+
+    // Normalize any npubs passed into selectedNodes or route.nodes
+    if (merged.selectedNodes) {
+      merged.selectedNodes = Array.from(
+        new Set(
+          merged.selectedNodes
+            .map((n) => normalizePubkey(n))
+            .filter((n): n is string => Boolean(n))
+        )
+      );
+    }
+
+    if (merged.routes) {
+      merged.routes = merged.routes.map((route) => ({
+        ...route,
+        currencies: Array.from(new Set(route.currencies.map((c) => c.trim().toUpperCase()).filter(Boolean))),
+        nodes: Array.from(
+          new Set(route.nodes.map((n) => normalizePubkey(n)).filter((n): n is string => Boolean(n)))
+        )
+      }));
+    }
+
+    const validated = AppConfigSchema.parse(merged);
+    const previous = this.config;
+    this.config = validated;
+    this.isFirstRun = false;
+
+    this.database.db
+      .prepare(
+        `INSERT INTO kv_config (key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+      )
+      .run(CONFIG_KEY, JSON.stringify(validated), Date.now());
+
+    this.emit('changed', validated, previous);
+    log.info('Configuration updated and saved');
+    return validated;
+  }
+}

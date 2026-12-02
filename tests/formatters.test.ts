@@ -1,0 +1,179 @@
+import { describe, expect, it } from 'vitest';
+import { DailySummaryConfigSchema } from '../src/config/schema.js';
+import { buildOrderUrl, formatOrderMessage, isValidMostroSource } from '../src/formatting/orderFormatter.js';
+import { formatDailySummary } from '../src/formatting/summaryFormatter.js';
+import { MostroNodeInfo, MostroOrder } from '../src/nostr/types.js';
+
+describe('Formatters (Order & Daily Summary)', () => {
+  const sampleOrder: MostroOrder = {
+    orderKey: `${'a'.repeat(64)}:abc-123`,
+    orderId: 'abc-123',
+    nodePubkey: 'a'.repeat(64),
+    nodeNpub: 'npub1sample1234567890',
+    nodeName: 'Kmbalache',
+    kind: 'buy',
+    status: 'pending',
+    fiatCode: 'USD',
+    fiatAmount: null,
+    minAmount: 100,
+    maxAmount: 500,
+    isRange: true,
+    satsAmount: null,
+    premium: -1.5,
+    paymentMethods: ['Zelle', 'Wire'],
+    rating: { totalReviews: 24, totalRating: 4.8, days: 200 },
+    network: 'mainnet',
+    layer: 'lightning',
+    publishedAt: Date.now() - 60_000,
+    expiresAt: Date.now() + 90 * 60_000,
+    expiration: null,
+    eventCreatedAt: Math.floor(Date.now() / 1000)
+  };
+
+  it('builds valid Mostro web app deep links using source tag or fallback relays', () => {
+    const relays = ['wss://relay.mostro.network', 'wss://nos.lol'];
+    const url = buildOrderUrl(
+      'https://mostro.network/app/#/order_link?link={mostroLink}',
+      sampleOrder,
+      relays
+    );
+    expect(url).toBe(
+      `https://mostro.network/app/#/order_link?link=${encodeURIComponent(
+        `mostro:abc-123?relays=wss://relay.mostro.network,wss://nos.lol&mostro=${'a'.repeat(64)}`
+      )}`
+    );
+
+    // Uses validated daemon `source` tag verbatim when present
+    const validSource = `mostro:abc-123?relays=wss://daemon.relay&mostro=${'a'.repeat(64)}`;
+    expect(isValidMostroSource(validSource, sampleOrder)).toBe(true);
+    expect(isValidMostroSource(`mostro:other-id?mostro=${'a'.repeat(64)}`, sampleOrder)).toBe(false);
+    expect(isValidMostroSource(`mostro:abc-123?mostro=${'b'.repeat(64)}`, sampleOrder)).toBe(false);
+
+    const withSource = buildOrderUrl(
+      'https://mostro.network/app/#/order_link?link={mostroLink}',
+      { ...sampleOrder, source: validSource },
+      relays
+    );
+    expect(withSource).toBe(
+      `https://mostro.network/app/#/order_link?link=${encodeURIComponent(validSource)}`
+    );
+
+    // Bare base URL without placeholders auto-appends ?link=
+    expect(buildOrderUrl('https://mostro.network/app/#/order_link', sampleOrder, relays)).toBe(url);
+    expect(buildOrderUrl('', sampleOrder)).toBeNull();
+  });
+
+  it('formats EN and ES order messages with sats range estimates and reputation', () => {
+    const en = formatOrderMessage({
+      order: sampleOrder,
+      language: 'EN',
+      nodeHealthPercent: 98,
+      btcPrice: 100000,
+      orderLinkTemplate: 'https://mostro.network/app/#/order_link/{orderId}'
+    });
+
+    expect(en.whatsappText).toContain('🟢 BUY Order — Kmbalache ✅ 98%');
+    expect(en.whatsappText).toContain('100 - 500 USD');
+    expect(en.whatsappText).toContain('(-1.5%)');
+    expect(en.whatsappText).toContain('Zelle, Wire');
+    expect(en.whatsappText).toContain('⭐ 4.8 (24 reviews) · 200 days');
+    expect(en.whatsappText).toContain('#BUYUSD');
+    expect(en.ctaLabel).toBe('Sell sats on Mostro');
+    expect(en.telegramHtml).toContain('<b>🟢 BUY Order');
+
+    const es = formatOrderMessage({
+      order: sampleOrder,
+      language: 'ES',
+      btcPrice: 100000
+    });
+    expect(es.whatsappText).toContain('🟢 Orden de COMPRA');
+    expect(es.whatsappText).toContain('24 reseñas');
+    expect(es.ctaLabel).toBe('Vender sats en Mostro');
+  });
+
+  it('formats Daily Summary in EN & ES with all sections and closing message', () => {
+    const node: MostroNodeInfo = {
+      pubkey: 'a'.repeat(64),
+      npub: 'npub1sample',
+      name: 'Kmbalache',
+      lastSeenAt: Date.now()
+    };
+
+    const summary = formatDailySummary({
+      stats: {
+        offersByCurrency: {
+          USD: {
+            buyCount: 4,
+            sellCount: 6,
+            totalVolumeSats: 2_500_000,
+            premiums: {
+              buy: { min: -1, max: 2, avg: 0.5 },
+              sell: { min: 1, max: 4, avg: 2.2 }
+            }
+          }
+        },
+        nodesSorted: [
+          {
+            pubkey: 'a'.repeat(64),
+            checks: 10,
+            healthyChecks: 10,
+            healthPercent: 100,
+            volumeByCurrency: { USD: 2_500_000 },
+            totalVolumeSats: 2_500_000
+          }
+        ]
+      },
+      prices: [{ currency: 'USD', price: 95400, change24h: 2.3, source: 'mostro-nostr' }],
+      currencies: ['USD'],
+      nodesByPubkey: new Map([[node.pubkey, node]]),
+      summaryConfig: DailySummaryConfigSchema.parse({
+        enabled: true,
+        closingMode: 'fixed',
+        closingMessage: 'Stay sovereign!'
+      }),
+      language: 'EN'
+    });
+
+    expect(summary.whatsappText).toContain('Mostro Daily Summary');
+    expect(summary.whatsappText).toContain('*USD:* 95,400 (+2.3% 24h)');
+    expect(summary.whatsappText).toContain('10 (4 BUY | 6 SELL)');
+    expect(summary.whatsappText).toContain('2.50M sats');
+    expect(summary.whatsappText).toContain('*1. Kmbalache:* 100% ✅');
+    expect(summary.whatsappText).toContain('Stay sovereign!');
+    expect(summary.telegramHtml).toContain('<b>Mostro Daily Summary');
+  });
+
+  it('caps Daily Summary to top 3 currencies by 24h volume and reports omitted count', () => {
+    const summary = formatDailySummary({
+      stats: {
+        offersByCurrency: {
+          USD: { buyCount: 2, sellCount: 2, totalVolumeSats: 5_000_000, premiums: { buy: { min: 0, max: 1, avg: 0.5 }, sell: { min: 1, max: 2, avg: 1.5 } } },
+          EUR: { buyCount: 1, sellCount: 2, totalVolumeSats: 3_000_000, premiums: { buy: { min: 0, max: 0, avg: 0 }, sell: { min: 1, max: 1, avg: 1 } } },
+          CZK: { buyCount: 1, sellCount: 1, totalVolumeSats: 2_000_000, premiums: { buy: { min: 0, max: 0, avg: 0 }, sell: { min: 1, max: 1, avg: 1 } } },
+          ARS: { buyCount: 1, sellCount: 0, totalVolumeSats: 500_000, premiums: { buy: { min: 2, max: 2, avg: 2 }, sell: { min: null, max: null, avg: null } } },
+          VES: { buyCount: 0, sellCount: 2, totalVolumeSats: 200_000, premiums: { buy: { min: null, max: null, avg: null }, sell: { min: 3, max: 3, avg: 3 } } }
+        },
+        nodesSorted: []
+      },
+      prices: [
+        { currency: 'USD', price: 95000, change24h: 1, source: 'mostro-nostr' },
+        { currency: 'EUR', price: 88000, change24h: 1, source: 'mostro-nostr' },
+        { currency: 'CZK', price: 2200000, change24h: 1, source: 'mostro-nostr' },
+        { currency: 'ARS', price: 110000000, change24h: 1, source: 'mostro-nostr' },
+        { currency: 'VES', price: 4800000, change24h: 1, source: 'mostro-nostr' }
+      ],
+      currencies: ['USD', 'EUR', 'CZK', 'ARS', 'VES'],
+      nodesByPubkey: new Map(),
+      summaryConfig: DailySummaryConfigSchema.parse({ enabled: true }),
+      language: 'EN'
+    });
+
+    expect(summary.whatsappText).toContain('Orders USD (24h)');
+    expect(summary.whatsappText).toContain('Orders EUR (24h)');
+    expect(summary.whatsappText).toContain('Orders CZK (24h)');
+    expect(summary.whatsappText).not.toContain('Orders ARS (24h)');
+    expect(summary.whatsappText).not.toContain('Orders VES (24h)');
+    expect(summary.whatsappText).not.toContain('*ARS:*');
+    expect(summary.whatsappText).toContain('+2 more currencies (3 orders)');
+  });
+});

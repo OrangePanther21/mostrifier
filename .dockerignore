@@ -1,0 +1,13 @@
+node_modules
+dist
+data
+.git
+.gitignore
+.env
+.env.local
+tests
+deploy
+*.log
+*.md
+*.s9pk
+.DS_Store

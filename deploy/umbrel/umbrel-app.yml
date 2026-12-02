@@ -1,0 +1,40 @@
+manifestVersion: 1
+id: mostrifier
+category: finance
+name: Mostrifier
+version: "1.0.0"
+tagline: Real-time WhatsApp & Telegram alerts for Mostro P2P orders
+description: >-
+  Monitor Mostro P2P order books over Nostr (NIP-69)
+  and receive instant alerts on WhatsApp and Telegram in parallel.
+
+  Features:
+  - Live Nostr subscriptions (kind 38383) with periodic reconciliation
+  - Multi-node Mostro discovery (kind 38385/0) + pin custom node npubs
+  - Parallel WhatsApp (lightweight Baileys, zero Chromium) & Telegram channels
+  - Per-channel, per-currency, and buy/sell routing rules
+  - Auto-delete notifications when orders are taken, canceled, or expired
+  - Scheduled daily summary reports with BTC prices (kind 30078 / Yadio), 24h volume, and node health
+  - Mostro-aligned dark & light Web UI
+
+  No local Mostro node dependency required — connects directly to public Nostr relays.
+developer: Orange Panther
+website: https://github.com/OrangePanther21/mostrifier
+dependencies: []
+repo: https://github.com/OrangePanther21/mostrifier
+support: https://github.com/OrangePanther21/mostrifier/issues
+port: 12598
+gallery: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""
+torOnly: false
+permissions: []
+submitter: Orange Panther
+submission: https://github.com/getumbrel/umbrel-apps
+releaseNotes: >-
+  Version 1.0.0 - Initial Release
+
+  - Live Mostro NIP-69 order monitoring over Nostr
+  - Multi-channel WhatsApp (Baileys) & Telegram notifications in parallel
+  - Per-currency routing, auto-deletion, and daily summary reports

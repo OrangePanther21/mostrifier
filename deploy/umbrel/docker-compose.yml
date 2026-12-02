@@ -1,0 +1,20 @@
+version: "3.7"
+
+services:
+  app_proxy:
+    environment:
+      APP_HOST: mostrifier_web_1
+      APP_PORT: 12598
+
+  web:
+    image: orangepanther21/mostrifier:1.0.0
+    restart: unless-stopped
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+    environment:
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: 12598
+      DATA_DIR: /data
+      LOG_LEVEL: info
+      NOSTR_RELAYS: wss://relay.mostro.network,wss://nos.lol,wss://relay.damus.io
+      WHATSAPP_ENABLED: "true"

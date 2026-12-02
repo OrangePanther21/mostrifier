@@ -1,0 +1,165 @@
+import { EventEmitter } from 'events';
+import { Bot, InlineKeyboard } from 'grammy';
+import { ChannelType, RouteRule } from '../../config/schema.js';
+import { logger } from '../../utils/logger.js';
+import {
+  ChannelConnectionState,
+  ChannelMessagePayload,
+  ChannelStatus,
+  NotificationChannel,
+  SentMessageReceipt
+} from '../types.js';
+
+const log = logger.child('telegram');
+
+export class TelegramChannel extends EventEmitter implements NotificationChannel {
+  public readonly id: ChannelType = 'telegram';
+  public readonly name = 'Telegram';
+
+  private bot: Bot | null = null;
+  private botToken = '';
+  private enabled = false;
+  private state: ChannelConnectionState = 'disabled';
+  private detail?: string;
+  private accountInfo?: ChannelStatus['accountInfo'];
+
+  configure(enabled: boolean, botToken: string): void {
+    this.enabled = enabled;
+    this.botToken = botToken.trim();
+  }
+
+  getStatus(): ChannelStatus {
+    return {
+      id: this.id,
+      name: this.name,
+      enabled: this.enabled,
+      state: this.state,
+      detail: this.detail,
+      accountInfo: this.accountInfo
+    };
+  }
+
+  isReady(): boolean {
+    return this.enabled && this.state === 'connected' && this.bot !== null;
+  }
+
+  private setState(state: ChannelConnectionState, detail?: string): void {
+    this.state = state;
+    this.detail = detail;
+    this.emit('statusChanged', this.getStatus());
+  }
+
+  async start(): Promise<void> {
+    if (!this.enabled) {
+      this.setState('disabled', 'Channel disabled');
+      return;
+    }
+    if (!this.botToken) {
+      this.setState('error', 'Missing Telegram bot token');
+      return;
+    }
+
+    this.setState('connecting', 'Verifying Telegram bot token...');
+    try {
+      const bot = new Bot(this.botToken);
+      const me = await bot.api.getMe();
+      this.bot = bot;
+      this.accountInfo = {
+        id: String(me.id),
+        name: me.first_name,
+        username: me.username ? `@${me.username}` : undefined
+      };
+      this.setState('connected', `Connected as ${this.accountInfo.username || me.first_name}`);
+      log.info(`Telegram bot connected as ${this.accountInfo.username || me.first_name}`);
+    } catch (err) {
+      this.bot = null;
+      this.accountInfo = undefined;
+      const msg = err instanceof Error ? err.message : String(err);
+      this.setState('error', `Authentication failed: ${msg}`);
+      log.error('Telegram bot verification failed', { error: msg });
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.bot = null;
+    this.accountInfo = undefined;
+    this.setState('disabled', 'Channel disabled');
+    log.info('Telegram channel stopped');
+  }
+
+  private getChatId(route: RouteRule): string {
+    const chatId = route.telegramTarget?.chatId?.trim();
+    if (!chatId) {
+      throw new Error(`Route "${route.name}" has no Telegram chat/channel ID configured`);
+    }
+    return chatId;
+  }
+
+  async send(route: RouteRule, payload: ChannelMessagePayload): Promise<SentMessageReceipt> {
+    if (!this.isReady() || !this.bot) {
+      throw new Error('Telegram channel is not connected');
+    }
+
+    const chatId = this.getChatId(route);
+    const keyboard =
+      payload.button && /^https?:\/\//i.test(payload.button.url)
+        ? new InlineKeyboard().url(payload.button.label, payload.button.url)
+        : undefined;
+
+    const sent = await this.bot.api.sendMessage(chatId, payload.html || payload.text, {
+      parse_mode: payload.html ? 'HTML' : undefined,
+      link_preview_options: { is_disabled: true },
+      ...(keyboard ? { reply_markup: keyboard } : {})
+    });
+
+    return {
+      targetKey: String(sent.chat.id),
+      messageRef: String(sent.message_id)
+    };
+  }
+
+  async deleteMessage(targetKey: string, messageRef: string): Promise<boolean> {
+    if (!this.isReady() || !this.bot) return false;
+    const msgId = parseInt(messageRef, 10);
+    if (isNaN(msgId)) return true;
+
+    try {
+      await this.bot.api.deleteMessage(targetKey, msgId);
+      log.info(`Deleted Telegram message ${msgId} in ${targetKey}`);
+      return true;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // Treat already-deleted messages as successfully removed
+      if (msg.includes('message to delete not found') || msg.includes("message can't be deleted")) {
+        log.info(`Telegram message ${msgId} already gone in ${targetKey}`);
+        return true;
+      }
+      log.warn('Failed to delete Telegram message', { targetKey, msgId, error: msg });
+      return false;
+    }
+  }
+
+  async pinMessage(targetKey: string, messageRef: string): Promise<boolean> {
+    if (!this.isReady() || !this.bot) return false;
+    const msgId = parseInt(messageRef, 10);
+    if (isNaN(msgId)) return false;
+
+    try {
+      await this.bot.api.pinChatMessage(targetKey, msgId, { disable_notification: true });
+      log.info(`Pinned Telegram message ${msgId} in ${targetKey}`);
+      return true;
+    } catch (err) {
+      log.debug('Telegram pin failed (missing admin rights or unsupported)', {
+        error: err instanceof Error ? err.message : String(err)
+      });
+      return false;
+    }
+  }
+
+  async sendTest(route: RouteRule): Promise<void> {
+    await this.send(route, {
+      text: 'Test Message from Mostrifier',
+      html: '🧌 <b>Test Message from Mostrifier</b>\n\nIf you can see this message, Telegram notifications are working!'
+    });
+  }
+}

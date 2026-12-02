@@ -1,0 +1,100 @@
+id: mostrifier
+title: Mostrifier
+version: 1.0.0
+release-notes: Initial release with live NIP-69 Nostr monitoring, WhatsApp (Baileys), Telegram, routing rules, auto-delete, and daily summaries.
+license: mit
+wrapper-repo: https://github.com/OrangePanther21/mostrifier
+upstream-repo: https://github.com/OrangePanther21/mostrifier
+support-site: https://github.com/OrangePanther21/mostrifier/issues
+marketing-site: https://mostro.network
+build: ["make"]
+description:
+  short: Real-time Mostro P2P order book alerts for WhatsApp & Telegram
+  long: >-
+    Monitor Mostro P2P order books directly over Nostr (NIP-69) and send real-time
+    notifications to WhatsApp and Telegram in parallel. Supports multi-node discovery,
+    per-currency routing, automatic message deletion when orders are taken/expired,
+    and scheduled daily summary reports.
+assets:
+  license: LICENSE
+  icon: icon.png
+  instructions: instructions.md
+main:
+  type: docker
+  image: main
+  entrypoint: docker_entrypoint.sh
+  args: []
+  mounts:
+    main: /data
+health-checks:
+  web-ui:
+    name: Web UI
+    success-message: Mostrifier Web UI is reachable and healthy
+    type: docker
+    image: main
+    entrypoint: check-web.sh
+    args: []
+    inject: true
+    system: false
+    io-format: yaml
+config:
+  get:
+    type: script
+  set:
+    type: script
+properties: ~
+volumes:
+  main:
+    type: data
+interfaces:
+  main:
+    name: Web UI
+    description: Configure channels, WhatsApp QR authentication, routes, Mostro nodes, and daily summaries
+    tor-config:
+      port-mapping:
+        80: "12598"
+    lan-config:
+      443:
+        ssl: true
+        internal: 12598
+    ui: true
+    protocols:
+      - tcp
+      - http
+dependencies: {}
+backup:
+  create:
+    type: docker
+    image: compat
+    system: true
+    entrypoint: compat
+    args:
+      - duplicity
+      - create
+      - /mnt/backup
+      - /data
+    mounts:
+      BACKUP: /mnt/backup
+      main: /data
+  restore:
+    type: docker
+    image: compat
+    system: true
+    entrypoint: compat
+    args:
+      - duplicity
+      - restore
+      - /mnt/backup
+      - /data
+    mounts:
+      BACKUP: /mnt/backup
+      main: /data
+migrations:
+  from:
+    "*":
+      type: script
+      args: ["from"]
+  to:
+    "*":
+      type: script
+      args: ["to"]

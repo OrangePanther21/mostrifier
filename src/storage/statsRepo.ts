@@ -1,0 +1,213 @@
+import { AppDatabase } from './db.js';
+import { MostroOrder } from '../nostr/types.js';
+
+export interface CurrencyStats24h {
+  buyCount: number;
+  sellCount: number;
+  totalVolumeSats: number;
+  premiums: {
+    buy: { min: number | null; max: number | null; avg: number | null };
+    sell: { min: number | null; max: number | null; avg: number | null };
+  };
+}
+
+export interface NodeHealthSummary {
+  pubkey: string;
+  checks: number;
+  healthyChecks: number;
+  healthPercent: number;
+  volumeByCurrency: Record<string, number>;
+  totalVolumeSats: number;
+}
+
+export interface Stats24h {
+  offersByCurrency: Record<string, CurrencyStats24h>;
+  nodesSorted: NodeHealthSummary[];
+}
+
+function getHourBucket(tsMs = Date.now()): number {
+  return Math.floor(tsMs / (60 * 60 * 1000));
+}
+
+export class StatsRepository {
+  constructor(private readonly database: AppDatabase) {}
+
+  recordOffer(order: MostroOrder, estimatedSats: number): void {
+    const bucket = getHourBucket();
+    this.database.db
+      .prepare(
+        `INSERT OR IGNORE INTO stats_offers
+          (order_key, hour_bucket, node_pubkey, currency, side, volume_sats, premium)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        order.orderKey,
+        bucket,
+        order.nodePubkey,
+        order.fiatCode,
+        order.kind,
+        Math.max(0, Math.round(estimatedSats || 0)),
+        order.premium
+      );
+  }
+
+  recordNodeCheck(nodePubkey: string, healthy: boolean): void {
+    const bucket = getHourBucket();
+    this.database.db
+      .prepare(
+        `INSERT INTO stats_node_health (hour_bucket, node_pubkey, checks, healthy_checks)
+         VALUES (?, ?, 1, ?)
+         ON CONFLICT(hour_bucket, node_pubkey) DO UPDATE SET
+           checks = checks + 1,
+           healthy_checks = healthy_checks + excluded.healthy_checks`
+      )
+      .run(bucket, nodePubkey, healthy ? 1 : 0);
+  }
+
+  getNodeHealthPercent(nodePubkey: string): number | null {
+    const cutoff = getHourBucket() - 24;
+    const row = this.database.db
+      .prepare(
+        `SELECT SUM(checks) as checks, SUM(healthy_checks) as healthy
+         FROM stats_node_health
+         WHERE node_pubkey = ? AND hour_bucket >= ?`
+      )
+      .get(nodePubkey, cutoff) as { checks: number | null; healthy: number | null } | undefined;
+
+    if (!row || !row.checks || row.checks === 0) return null;
+    return Math.round(((row.healthy || 0) / row.checks) * 100);
+  }
+
+  get24hStats(options?: { allowedNodes?: string[] }): Stats24h {
+    const cutoff = getHourBucket() - 24;
+    const allowedSet =
+      options?.allowedNodes && options.allowedNodes.length > 0
+        ? new Set(options.allowedNodes.map((n) => n.toLowerCase()))
+        : null;
+
+    const offerRows = (
+      this.database.db
+        .prepare(
+          `SELECT node_pubkey, currency, side, volume_sats, premium
+           FROM stats_offers
+           WHERE hour_bucket >= ?`
+        )
+        .all(cutoff) as Array<{
+        node_pubkey: string;
+        currency: string;
+        side: 'buy' | 'sell';
+        volume_sats: number;
+        premium: number | null;
+      }>
+    ).filter((row) => !allowedSet || allowedSet.has(row.node_pubkey.toLowerCase()));
+
+    const rawByCurrency: Record<
+      string,
+      { buyCount: number; sellCount: number; totalVolumeSats: number; buyPrem: number[]; sellPrem: number[] }
+    > = {};
+    const nodeVolume: Record<string, { byCurrency: Record<string, number>; total: number }> = {};
+
+    for (const row of offerRows) {
+      if (!rawByCurrency[row.currency]) {
+        rawByCurrency[row.currency] = {
+          buyCount: 0,
+          sellCount: 0,
+          totalVolumeSats: 0,
+          buyPrem: [],
+          sellPrem: []
+        };
+      }
+      const c = rawByCurrency[row.currency];
+      if (row.side === 'buy') c.buyCount++;
+      else c.sellCount++;
+      c.totalVolumeSats += row.volume_sats;
+      if (row.premium !== null && Number.isFinite(row.premium)) {
+        if (row.side === 'buy') c.buyPrem.push(row.premium);
+        else c.sellPrem.push(row.premium);
+      }
+
+      if (!nodeVolume[row.node_pubkey]) {
+        nodeVolume[row.node_pubkey] = { byCurrency: {}, total: 0 };
+      }
+      nodeVolume[row.node_pubkey].byCurrency[row.currency] =
+        (nodeVolume[row.node_pubkey].byCurrency[row.currency] || 0) + row.volume_sats;
+      nodeVolume[row.node_pubkey].total += row.volume_sats;
+    }
+
+    const offersByCurrency: Record<string, CurrencyStats24h> = {};
+    for (const [currency, data] of Object.entries(rawByCurrency)) {
+      offersByCurrency[currency] = {
+        buyCount: data.buyCount,
+        sellCount: data.sellCount,
+        totalVolumeSats: data.totalVolumeSats,
+        premiums: {
+          buy: computeRangeStats(data.buyPrem),
+          sell: computeRangeStats(data.sellPrem)
+        }
+      };
+    }
+
+    const healthRows = (
+      this.database.db
+        .prepare(
+          `SELECT node_pubkey, SUM(checks) as checks, SUM(healthy_checks) as healthy
+           FROM stats_node_health
+           WHERE hour_bucket >= ?
+           GROUP BY node_pubkey`
+        )
+        .all(cutoff) as Array<{ node_pubkey: string; checks: number; healthy: number }>
+    ).filter((row) => !allowedSet || allowedSet.has(row.node_pubkey.toLowerCase()));
+
+    const allNodePubkeys = new Set<string>([
+      ...healthRows.map((h) => h.node_pubkey),
+      ...Object.keys(nodeVolume)
+    ]);
+
+    const healthMap = new Map(healthRows.map((h) => [h.node_pubkey, h]));
+
+    const nodesSorted: NodeHealthSummary[] = Array.from(allNodePubkeys)
+      .map((pubkey) => {
+        const h = healthMap.get(pubkey);
+        const checks = h?.checks || 0;
+        const healthyChecks = h?.healthy || 0;
+        const healthPercent = checks > 0 ? Math.round((healthyChecks / checks) * 100) : 100;
+        const vol = nodeVolume[pubkey] || { byCurrency: {}, total: 0 };
+        return {
+          pubkey,
+          checks,
+          healthyChecks,
+          healthPercent,
+          volumeByCurrency: vol.byCurrency,
+          totalVolumeSats: vol.total
+        };
+      })
+      .sort((a, b) => {
+        if (Math.abs(a.healthPercent - b.healthPercent) > 1) {
+          return b.healthPercent - a.healthPercent;
+        }
+        return b.totalVolumeSats - a.totalVolumeSats;
+      });
+
+    return { offersByCurrency, nodesSorted };
+  }
+
+  pruneOld(keepHours = 48): void {
+    const cutoff = getHourBucket() - keepHours;
+    this.database.db.prepare('DELETE FROM stats_offers WHERE hour_bucket < ?').run(cutoff);
+    this.database.db.prepare('DELETE FROM stats_node_health WHERE hour_bucket < ?').run(cutoff);
+  }
+
+  reset(): void {
+    this.database.db.prepare('DELETE FROM stats_offers').run();
+    this.database.db.prepare('DELETE FROM stats_node_health').run();
+  }
+}
+
+function computeRangeStats(values: number[]): { min: number | null; max: number | null; avg: number | null } {
+  if (values.length === 0) return { min: null, max: null, avg: null };
+  return {
+    min: Math.min(...values),
+    max: Math.max(...values),
+    avg: values.reduce((a, b) => a + b, 0) / values.length
+  };
+}
