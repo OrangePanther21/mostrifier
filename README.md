@@ -16,9 +16,9 @@ Real-time [Mostro](https://mostro.network) P2P order book notifier over Nostr (N
   - **WhatsApp (Baileys):** Free Linked-Device QR authentication over pure WebSocket — **no Chromium/Puppeteer**, **no paid WhatsApp Business API**, ~50 MB RAM footprint. Supports groups (with live group picker), contacts, delete-for-everyone, and message pinning.
   - **Telegram (grammY):** Supports channels, groups, and direct chats with inline **Buy/Sell on Mostro** deep-link buttons, auto-deletion, and pinning.
   - **Extensible Interface:** Clean `NotificationChannel` contract so Signal (`signal-cli-rest-api`) or Nostr DMs can be added without modifying routing or Nostr core logic.
-- **Per-Channel / Per-Currency Routing:** Route specific currencies, Mostro nodes, order sides (`buy`/`sell`/`all`), and languages (`EN`/`ES`) to different WhatsApp groups and Telegram channels in parallel.
+- **Per-Channel / Per-Currency Routing:** Route specific currencies, Mostro nodes, order sides (`buy`/`sell`/`all`), languages (`EN`/`ES`), and customizable `mostro:` order deep links to different WhatsApp groups and Telegram channels in parallel.
 - **Auto-Delete Inactive Orders:** Automatically deletes order messages across every channel where they were posted as soon as an order is taken, canceled, or expired (preserves messages if relays are temporarily unreachable).
-- **Daily Summary Reports:** Timezone-aware scheduled reports with BTC prices (from Mostro `kind: 30078` rate events with Yadio fallback), 24h price movement, order counts & sats volume per currency, average premiums, Mostro node health, and configurable closing messages.
+- **Daily Summary Reports:** Timezone-aware scheduled reports filtered to your selected nodes, with BTC prices (from Mostro `kind: 30078` rate events with Yadio fallback), 24h price movement, top currencies by 24h volume (default cap 3, configurable), average premiums, Mostro node health, and configurable closing messages.
 - **Mostro-Aligned Web UI:** Dark-first interface matching the official Mostro App & `mostro.network` design language (`#12161F` / `#1A2030` / `#92D64F` lime accent, Outfit/Manrope/JetBrains Mono fonts) with a dark/light theme toggle.
 
 ---
@@ -27,11 +27,11 @@ Real-time [Mostro](https://mostro.network) P2P order book notifier over Nostr (N
 
 ### 1. VPS Co-Located with Mostro (SSH Tunnel — Recommended)
 
-Runs as a separate lightweight container (`< 256 MB` RAM) alongside `mostrod` + LND with **zero port exposure to the public internet** (same security model as ThunderHub):
+Runs as a separate lightweight container (`< 256 MB` RAM) alongside `mostrod` + LND with **zero port exposure to the public internet** (same security model as ThunderHub). No git clone required:
 
 ```bash
-cd deploy/vps
-cp .env.example .env
+mkdir -p ~/mostrifier && cd ~/mostrifier
+curl -O https://raw.githubusercontent.com/OrangePanther21/mostrifier/main/deploy/vps/docker-compose.yml
 docker compose up -d
 ```
 
@@ -51,12 +51,12 @@ Then open **`http://127.0.0.1:12598`** in your browser to scan the WhatsApp QR c
 
 ### 2. Umbrel
 
-Umbrel app manifests live in `deploy/umbrel/` (`umbrel-app.yml`, `docker-compose.yml`, `exports.sh`).
+Umbrel app manifests live in `deploy/umbrel/` (`umbrel-app.yml`, `docker-compose.yml`, `exports.sh`, `icon.png`).
 No local Mostro node dependency is required — Mostrifier connects directly to Nostr relays and persists SQLite + WhatsApp credentials in `${APP_DATA_DIR}/data`.
 
 ### 3. Start9 (StartOS)
 
-StartOS packaging files live in `deploy/start9/` (`manifest.yaml`, `Dockerfile.start9`, `Makefile`, `docker_entrypoint.sh`, `check-web.sh`, `instructions.md`, `scripts/embassy.ts`).
+StartOS packaging files live in `deploy/start9/` (`manifest.yaml`, `Dockerfile.start9`, `Makefile`, `docker_entrypoint.sh`, `check-web.sh`, `instructions.md`, `icon.png`, `scripts/embassy.ts`).
 
 To build and verify the `.s9pk` package (requires Docker Buildx, Deno, and `start-sdk`):
 
@@ -68,6 +68,8 @@ make verify
 ---
 
 ## Local Development
+
+Requires **Node.js 20+**.
 
 ```bash
 npm install
