@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./src/web/public/icon.png" alt="Mostrifier" width="128" />
+</p>
+
 # Mostrifier
 
 Real-time [Mostro](https://mostro.network) P2P order book notifier over Nostr (NIP-69) with parallel **WhatsApp** and **Telegram** delivery, designed to run lightly alongside a Mostro node on a VPS, on **Umbrel**, or on **Start9 (StartOS)**.
