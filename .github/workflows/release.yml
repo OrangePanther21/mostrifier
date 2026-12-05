@@ -117,7 +117,7 @@ jobs:
             **Multi-arch manifest digest:** `${{ needs.publish-image.outputs.image-digest }}`
 
             ### Update on VPS
-            Set `WEB_AUTH_TOKEN` in `.env` or the environment before running Compose. `WEB_ALLOWED_HOSTS` defaults to the loopback tunnel address.
+            Leave `WEB_AUTH_TOKEN` empty in `.env` to create/manage your password in the Web UI on first run (or set it in `.env` for environment-managed auth). `WEB_ALLOWED_HOSTS` defaults to the loopback tunnel address.
             ```bash
             export MOSTRIFIER_IMAGE='ghcr.io/${{ github.repository }}@${{ needs.publish-image.outputs.image-digest }}'
             docker compose pull

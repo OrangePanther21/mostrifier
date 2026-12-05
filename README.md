@@ -41,8 +41,8 @@ Runs as a separate non-root container (`< 256 MB` RAM) alongside `mostrod` with 
 
 2. Edit `.env` before starting anything:
    - Set `MOSTRIFIER_IMAGE` to the immutable multi-arch digest from the intended GitHub Release. Do not use `latest`.
-   - Set `WEB_AUTH_TOKEN` to a unique value generated with `openssl rand -hex 32`. Keep it out of shell history and shared notes.
-   - Set `MOSTRO_NODES` to your Mostro node's `npub`, or leave it empty to keep monitoring disabled until you pin a node in the UI.
+   - Leave `WEB_AUTH_TOKEN` empty to create and manage your password in the Web UI on first run (or set a 24+ character random value via `openssl rand -hex 32` for headless/environment-managed auth).
+   - Optionally set `MOSTRO_NODES` to your Mostro node's `npub`, or leave it empty to browse discovered nodes and pick which ones to monitor in the UI.
    - The default `WEB_ALLOWED_HOSTS` already matches the SSH tunnel below. If you change the browser hostname or port, replace this value with the exact Host header, including the port.
 
 3. Create the state directory for the container's UID/GID 1000 and start it:
@@ -61,7 +61,7 @@ Open the private SSH tunnel:
 ssh -N -L 127.0.0.1:12598:127.0.0.1:12598 user@your-vps-ip
 ```
 
-Then open **`http://127.0.0.1:12598`** and enter your `WEB_AUTH_TOKEN` on the login screen (HTTP Basic Auth with username **`mostrifier`** is also supported for API/scripted clients). Close the tunnel when you are finished.
+Then open **`http://127.0.0.1:12598`** to create your dashboard password on first run (or sign in with `WEB_AUTH_TOKEN` if pre-configured in `.env`; HTTP Basic Auth with username **`mostrifier`** is also supported for API/scripted clients). Close the tunnel when you are finished.
 
 ### 2. Umbrel
 

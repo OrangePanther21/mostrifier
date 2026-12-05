@@ -3,11 +3,12 @@
 # - Binds strictly to 127.0.0.1:12598 on the VPS host (never exposed to the public internet).
 # - Access the Web UI privately from your computer via an encrypted SSH tunnel:
 #     ssh -N -L 127.0.0.1:12598:127.0.0.1:12598 user@your-vps-ip
-#   Then open http://127.0.0.1:12598 in your browser and sign in with WEB_AUTH_TOKEN.
-#   (HTTP Basic Auth with username "mostrifier" and password WEB_AUTH_TOKEN is also supported.)
+#   Then open http://127.0.0.1:12598 in your browser to create your dashboard password
+#   on first run (or sign in with WEB_AUTH_TOKEN if pre-configured in .env).
 #
-# Required .env settings (no mutable image default and no shared authentication secret):
+# Required .env setting (no mutable image default):
 #   MOSTRIFIER_IMAGE=ghcr.io/orangepanther21/mostrifier@sha256:<release-digest>
+# Optional .env setting (leave unset to create/rotate your password in the Web UI):
 #   WEB_AUTH_TOKEN=<a unique token generated with: openssl rand -hex 32>
 # A release tag is also accepted for MOSTRIFIER_IMAGE, but an immutable digest is preferred.
 #
@@ -44,7 +45,7 @@ services:
     environment:
       WEB_HOST: 0.0.0.0
       WEB_PORT: 12598
-      WEB_AUTH_TOKEN: "${WEB_AUTH_TOKEN:?Set WEB_AUTH_TOKEN to a unique random token}"
+      WEB_AUTH_TOKEN: "${WEB_AUTH_TOKEN:-}"
       WEB_ALLOWED_HOSTS: "${WEB_ALLOWED_HOSTS:-127.0.0.1:12598,localhost:12598,[::1]:12598}"
       DATA_DIR: /data
       LOG_LEVEL: ${LOG_LEVEL:-info}
