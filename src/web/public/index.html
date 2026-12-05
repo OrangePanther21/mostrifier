@@ -12,7 +12,98 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <div class="app-shell">
+  <!-- Auth Gate / Login & First-Run Setup Screen -->
+  <div class="auth-gate" id="auth-gate" aria-live="polite">
+    <div class="auth-card">
+      <div class="auth-card-top">
+        <div class="auth-brand">
+          <div class="auth-logo">
+            <img src="/icon.png" alt="Mostrifier">
+          </div>
+          <div>
+            <h1 class="auth-title">Mostrifier</h1>
+            <p class="auth-subtitle">Mostro P2P Order Book Alerts</p>
+          </div>
+        </div>
+        <button class="btn btn-secondary btn-sm" id="auth-theme-toggle" type="button" title="Toggle Dark/Light Theme">☀️ Light</button>
+      </div>
+
+      <div class="brand-divider"></div>
+
+      <div id="auth-setup-banner" class="auth-setup-badge" hidden>
+        First-time setup · Create your dashboard password
+      </div>
+
+      <p class="auth-copy" id="auth-copy">
+        Enter your password to unlock Mostrifier.
+      </p>
+
+      <form id="auth-form" class="auth-form" autocomplete="on" novalidate>
+        <input type="text" name="username" value="mostrifier" autocomplete="username" class="sr-only" tabindex="-1" aria-hidden="true">
+
+        <div class="form-group">
+          <label for="auth-password-input" id="auth-password-label">Password</label>
+          <div class="auth-input-wrap">
+            <input
+              type="password"
+              id="auth-password-input"
+              name="password"
+              placeholder="Enter your password"
+              autocomplete="current-password"
+              required
+            >
+            <button type="button" class="btn btn-secondary btn-sm auth-reveal-btn" id="auth-reveal-btn" aria-label="Show password">Show</button>
+          </div>
+        </div>
+
+        <div id="auth-setup-fields" class="auth-setup-fields" hidden>
+          <div class="password-strength" id="auth-strength">
+            <div class="strength-header">
+              <span class="strength-caption">Password strength</span>
+              <span class="strength-label" id="auth-strength-label">Enter a password</span>
+            </div>
+            <div class="strength-track">
+              <div class="strength-fill" id="auth-strength-fill"></div>
+            </div>
+            <ul class="strength-checks" id="auth-strength-checks">
+              <li data-check="length">12+ characters</li>
+              <li data-check="letter">Letter</li>
+              <li data-check="number">Number</li>
+              <li data-check="special">Special character</li>
+            </ul>
+          </div>
+
+          <div class="form-group">
+            <label for="auth-password-confirm">Confirm Password</label>
+            <div class="auth-input-wrap">
+              <input
+                type="password"
+                id="auth-password-confirm"
+                name="confirm-password"
+                placeholder="Re-enter your password"
+                autocomplete="new-password"
+              >
+              <button type="button" class="btn btn-secondary btn-sm auth-reveal-btn" id="auth-confirm-reveal-btn" aria-label="Show confirmation password">Show</button>
+            </div>
+            <span class="form-hint" id="auth-match-hint"></span>
+          </div>
+        </div>
+
+        <div class="auth-error" id="auth-error" role="alert" hidden></div>
+
+        <button type="submit" class="btn btn-primary auth-submit-btn" id="auth-submit-btn">
+          Unlock Mostrifier
+        </button>
+      </form>
+
+      <div class="auth-footer">
+        <span id="auth-version">⚡ v1.0.0</span>
+        <span id="auth-footer-note">Encrypted session cookie · Auto-locks on sign out</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="app-shell" id="app-shell" hidden>
     <!-- Sidebar (Mostro App Drawer style) -->
     <aside class="sidebar" id="sidebar">
       <div class="brand">
@@ -60,7 +151,10 @@
 
       <div class="sidebar-footer">
         <span id="app-version">⚡ v1.0.0</span>
-        <button class="btn btn-secondary btn-sm" id="theme-toggle" title="Toggle Dark/Light Theme">☀️ Light</button>
+        <div class="sidebar-footer-actions">
+          <button class="btn btn-secondary btn-sm" id="theme-toggle" title="Toggle Dark/Light Theme">☀️ Light</button>
+          <button class="btn btn-secondary btn-sm" id="logout-btn" title="Lock &amp; Sign Out">🔒</button>
+        </div>
       </div>
     </aside>
 
@@ -419,6 +513,59 @@
             </div>
 
             <button class="btn btn-primary btn-sm" id="save-general-btn">Save General Settings</button>
+          </div>
+
+          <div class="card" id="password-settings-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Dashboard Password</h2>
+                <p class="card-subtitle">Protect access to channels, routes, and settings</p>
+              </div>
+              <span class="chip" id="password-source-chip">Managed in app</span>
+            </div>
+
+            <div id="password-env-notice" class="password-env-notice" hidden>
+              Your password is managed by your deployment environment (<code>WEB_AUTH_TOKEN</code> — e.g. Umbrel, StartOS, or Docker <code>.env</code>). To change it, update it in your server or app platform settings and restart Mostrifier.
+            </div>
+
+            <form id="change-password-form" class="list-stack" autocomplete="off" novalidate>
+              <div class="form-group">
+                <label for="set-current-password">Current Password</label>
+                <input type="password" id="set-current-password" autocomplete="current-password" placeholder="Enter your current password">
+              </div>
+
+              <div class="form-grid">
+                <div class="form-group">
+                  <label for="set-new-password">New Password</label>
+                  <input type="password" id="set-new-password" autocomplete="new-password" placeholder="At least 12 characters">
+                </div>
+                <div class="form-group">
+                  <label for="set-confirm-password">Confirm New Password</label>
+                  <input type="password" id="set-confirm-password" autocomplete="new-password" placeholder="Re-enter new password">
+                  <span class="form-hint" id="set-match-hint"></span>
+                </div>
+              </div>
+
+              <div class="password-strength" id="set-strength">
+                <div class="strength-header">
+                  <span class="strength-caption">Password strength</span>
+                  <span class="strength-label" id="set-strength-label">Enter a new password</span>
+                </div>
+                <div class="strength-track">
+                  <div class="strength-fill" id="set-strength-fill"></div>
+                </div>
+                <ul class="strength-checks" id="set-strength-checks">
+                  <li data-check="length">12+ characters</li>
+                  <li data-check="letter">Letter</li>
+                  <li data-check="number">Number</li>
+                  <li data-check="special">Special character</li>
+                </ul>
+              </div>
+
+              <div>
+                <button type="submit" class="btn btn-primary btn-sm" id="change-password-btn">Update Password</button>
+              </div>
+            </form>
           </div>
 
           <div class="card">

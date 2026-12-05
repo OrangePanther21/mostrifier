@@ -122,6 +122,10 @@ export class ConfigStore extends EventEmitter {
     return this.config;
   }
 
+  getDatabase(): AppDatabase {
+    return this.database;
+  }
+
   getIsFirstRun(): boolean {
     return this.isFirstRun;
   }

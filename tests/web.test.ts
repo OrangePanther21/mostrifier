@@ -115,6 +115,62 @@ describe('Web Server API Integration', () => {
   it('requires authentication and rejects unrecognized Host headers', async () => {
     const unauthenticated = await fetch(`${baseUrl}/api/config`);
     expect(unauthenticated.status).toBe(401);
+    expect(unauthenticated.headers.get('www-authenticate')).toBeNull();
+
+    const loginPage = await fetch(`${baseUrl}/`);
+    expect(loginPage.status).toBe(200);
+    expect(await loginPage.text()).toContain('id="auth-form"');
+
+    const sessionBefore = await (await fetch(`${baseUrl}/api/auth/session`)).json();
+    expect(sessionBefore.authenticated).toBe(false);
+
+    const badLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: 'wrong-token' })
+    });
+    expect(badLogin.status).toBe(401);
+
+    const goodLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: authToken })
+    });
+    expect(goodLogin.status).toBe(200);
+    const setCookie = goodLogin.headers.get('set-cookie') || '';
+    expect(setCookie).toContain('mostrifier_session=');
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('SameSite=Strict');
+
+    const cookiePair = setCookie.split(';')[0];
+    const cookieAuthed = await fetch(`${baseUrl}/api/config`, {
+      headers: { Cookie: cookiePair }
+    });
+    expect(cookieAuthed.status).toBe(200);
+
+    // Env-managed WEB_AUTH_TOKEN cannot be changed via UI
+    const blockedChange = await fetch(`${baseUrl}/api/auth/password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookiePair },
+      body: JSON.stringify({
+        currentPassword: authToken,
+        newPassword: 'NewStrongPassword!99',
+        confirmPassword: 'NewStrongPassword!99'
+      })
+    });
+    expect(blockedChange.status).toBe(403);
+
+    const logout = await fetch(`${baseUrl}/api/auth/logout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookiePair },
+      body: '{}'
+    });
+    expect(logout.status).toBe(200);
+
+    const afterLogout = await fetch(`${baseUrl}/api/config`, {
+      headers: { Cookie: cookiePair }
+    });
+    expect(afterLogout.status).toBe(401);
 
     const reboundStatus = await new Promise<number>((resolve, reject) => {
       const request = http.request(
@@ -286,6 +342,140 @@ describe('Web Server API Integration', () => {
     } finally {
       await customServer.stop();
       customDb.close();
+    }
+  });
+
+  it('supports first-run password setup, login, and password rotation in SQLite when WEB_AUTH_TOKEN is unset', async () => {
+    const setupPort = 18767;
+    const setupBaseUrl = `http://127.0.0.1:${setupPort}`;
+    const setupDb = new AppDatabase(':memory:');
+    const setupConfigStore = new ConfigStore(setupDb);
+    const setupOrderRepo = new OrderRepository(setupDb);
+    const setupStatsRepo = new StatsRepository(setupDb);
+    const setupChannels = new ChannelRegistry();
+    const setupPriceService = new PriceService();
+    const setupMonitor = new MockMostroMonitor(setupOrderRepo, setupStatsRepo);
+    const setupSummary = new DailySummaryScheduler(
+      setupConfigStore,
+      setupOrderRepo,
+      setupStatsRepo,
+      setupChannels,
+      setupPriceService
+    );
+
+    const setupServer = new WebServer({
+      configStore: setupConfigStore,
+      orderRepo: setupOrderRepo,
+      statsRepo: setupStatsRepo,
+      channels: setupChannels,
+      monitor: setupMonitor,
+      priceService: setupPriceService,
+      summaryScheduler: setupSummary,
+      host: '127.0.0.1',
+      port: setupPort,
+      authToken: ''
+    });
+    await setupServer.start();
+    try {
+      const initialSession = await (await fetch(`${setupBaseUrl}/api/auth/session`)).json();
+      expect(initialSession.authenticated).toBe(false);
+      expect(initialSession.setupRequired).toBe(true);
+      expect(initialSession.canChangePassword).toBe(true);
+
+      // Protected endpoints remain closed before setup
+      expect((await fetch(`${setupBaseUrl}/api/config`)).status).toBe(401);
+
+      // Weak password rejected
+      const weak = await fetch(`${setupBaseUrl}/api/auth/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'short', confirmPassword: 'short' })
+      });
+      expect(weak.status).toBe(400);
+
+      // Mismatch rejected
+      const mismatch = await fetch(`${setupBaseUrl}/api/auth/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'StrongPassword!123', confirmPassword: 'DifferentPassword!123' })
+      });
+      expect(mismatch.status).toBe(400);
+
+      // Valid setup succeeds and issues a session cookie
+      const firstPassword = 'StrongPassword!123';
+      const setupRes = await fetch(`${setupBaseUrl}/api/auth/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: firstPassword, confirmPassword: firstPassword })
+      });
+      expect(setupRes.status).toBe(200);
+      const firstCookie = (setupRes.headers.get('set-cookie') || '').split(';')[0];
+      expect(firstCookie).toContain('mostrifier_session=');
+
+      // Repeat setup is permanently blocked
+      const repeatSetup = await fetch(`${setupBaseUrl}/api/auth/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'AnotherPassword!456', confirmPassword: 'AnotherPassword!456' })
+      });
+      expect(repeatSetup.status).toBe(409);
+
+      // Second browser logs in with the created password
+      const secondLogin = await fetch(`${setupBaseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: firstPassword })
+      });
+      expect(secondLogin.status).toBe(200);
+      const secondCookie = (secondLogin.headers.get('set-cookie') || '').split(';')[0];
+
+      // Change password from first browser: rotates cookie and invalidates other sessions
+      const secondPassword = 'EvenStrongerPass#987';
+      const wrongCurrent = await fetch(`${setupBaseUrl}/api/auth/password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: firstCookie },
+        body: JSON.stringify({
+          currentPassword: 'WrongPassword!123',
+          newPassword: secondPassword,
+          confirmPassword: secondPassword
+        })
+      });
+      expect(wrongCurrent.status).toBe(401);
+
+      const changed = await fetch(`${setupBaseUrl}/api/auth/password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: firstCookie },
+        body: JSON.stringify({
+          currentPassword: firstPassword,
+          newPassword: secondPassword,
+          confirmPassword: secondPassword
+        })
+      });
+      expect(changed.status).toBe(200);
+      const rotatedCookie = (changed.headers.get('set-cookie') || '').split(';')[0];
+
+      // Rotated cookie works; previous cookies from both browsers are invalidated
+      expect((await fetch(`${setupBaseUrl}/api/config`, { headers: { Cookie: rotatedCookie } })).status).toBe(200);
+      expect((await fetch(`${setupBaseUrl}/api/config`, { headers: { Cookie: firstCookie } })).status).toBe(401);
+      expect((await fetch(`${setupBaseUrl}/api/config`, { headers: { Cookie: secondCookie } })).status).toBe(401);
+
+      // Old password rejected, new password accepted
+      const oldLogin = await fetch(`${setupBaseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: firstPassword })
+      });
+      expect(oldLogin.status).toBe(401);
+
+      const newLogin = await fetch(`${setupBaseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: secondPassword })
+      });
+      expect(newLogin.status).toBe(200);
+    } finally {
+      await setupServer.stop();
+      setupDb.close();
     }
   });
 

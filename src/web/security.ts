@@ -1,13 +1,17 @@
 import crypto from 'crypto';
 import { NextFunction, Request, RequestHandler, Response } from 'express';
+import { AuthStore, MIN_ENV_TOKEN_LENGTH } from './authStore.js';
 
 const LOOPBACK_HOSTNAMES = ['127.0.0.1', 'localhost', '[::1]'];
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-const MIN_AUTH_TOKEN_LENGTH = 24;
+export const SESSION_COOKIE_NAME = 'mostrifier_session';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_TTL_SECONDS = Math.floor(SESSION_TTL_MS / 1000);
+const MAX_REVOKED_SESSIONS = 1000;
 
 export interface WebSecurityOptions {
   port: number;
-  authToken?: string;
+  authStore: AuthStore;
   allowedHosts?: string[];
 }
 
@@ -24,9 +28,9 @@ interface RateLimitBucket {
 
 export function resolveAuthToken(explicitToken?: string): string {
   const token = (explicitToken ?? process.env.WEB_AUTH_TOKEN ?? '').trim();
-  if (token.length < MIN_AUTH_TOKEN_LENGTH) {
+  if (token.length < MIN_ENV_TOKEN_LENGTH) {
     throw new Error(
-      `WEB_AUTH_TOKEN must be set to a random value of at least ${MIN_AUTH_TOKEN_LENGTH} characters`
+      `WEB_AUTH_TOKEN must be set to a random value of at least ${MIN_ENV_TOKEN_LENGTH} characters`
     );
   }
   return token;
@@ -77,6 +81,27 @@ function parseBasicCredentials(header: string | undefined): { username: string; 
   }
 }
 
+function parseCookies(header: string | undefined): Record<string, string> {
+  if (!header) return {};
+  const cookies: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    const val = part.slice(eq + 1).trim();
+    if (key) cookies[key] = val;
+  }
+  return cookies;
+}
+
+function isSecureRequest(req: Request): boolean {
+  const proto = req.headers['x-forwarded-proto'];
+  if (typeof proto === 'string' && proto.split(',')[0]?.trim().toLowerCase() === 'https') {
+    return true;
+  }
+  return Boolean((req.socket as { encrypted?: boolean }).encrypted);
+}
+
 export function createRateLimiter(options: RateLimitOptions): RequestHandler {
   const buckets = new Map<string, RateLimitBucket>();
 
@@ -110,7 +135,7 @@ export function createRateLimiter(options: RateLimitOptions): RequestHandler {
 }
 
 export function createWebSecurity(options: WebSecurityOptions): {
-  authToken: string;
+  authStore: AuthStore;
   allowedHosts: Set<string>;
   headers: RequestHandler;
   hostGuard: RequestHandler;
@@ -118,10 +143,108 @@ export function createWebSecurity(options: WebSecurityOptions): {
   mutationGuard: RequestHandler;
   mutationRateLimit: RequestHandler;
   expensiveRateLimit: RequestHandler;
+  authFailureLimit: RequestHandler;
+  verifyPassword: (candidate: string) => boolean;
+  isAuthenticated: (req: Request) => boolean;
+  issueSessionCookie: (req: Request, res: Response) => void;
+  clearSessionCookie: (req: Request, res: Response) => void;
+  clearRevokedSessions: () => void;
 } {
-  const authToken = resolveAuthToken(options.authToken);
+  const { authStore } = options;
   const allowedHosts = resolveAllowedHosts(options.port, options.allowedHosts);
   const authFailureLimit = createRateLimiter({ prefix: 'auth', windowMs: 5 * 60 * 1000, max: 20 });
+  const revokedSessions = new Map<string, number>();
+
+  const pruneRevokedSessions = (now: number): void => {
+    for (const [id, exp] of revokedSessions) {
+      if (exp <= now) revokedSessions.delete(id);
+    }
+    while (revokedSessions.size > MAX_REVOKED_SESSIONS) {
+      const oldest = revokedSessions.keys().next().value;
+      if (!oldest) break;
+      revokedSessions.delete(oldest);
+    }
+  };
+
+  const signSessionPayload = (payload: string): string | null => {
+    const secret = authStore.getSessionSecret();
+    if (!secret) return null;
+    return crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+  };
+
+  const verifySessionCookie = (cookieValue: string | undefined): { id: string; exp: number } | null => {
+    if (!cookieValue) return null;
+    const parts = cookieValue.split('.');
+    if (parts.length !== 3) return null;
+    const [sessionId, expRaw, sig] = parts;
+    if (!sessionId || !expRaw || !sig || !/^\d+$/.test(expRaw)) return null;
+    const exp = Number(expRaw);
+    if (!Number.isSafeInteger(exp) || exp <= Date.now()) return null;
+    const expectedSig = signSessionPayload(`${sessionId}.${expRaw}`);
+    if (!expectedSig || !safeTokenEqual(sig, expectedSig)) return null;
+    if (revokedSessions.has(sessionId)) return null;
+    return { id: sessionId, exp };
+  };
+
+  const verifyPassword = (candidate: string): boolean => authStore.verifyPassword(candidate);
+
+  const isAuthenticated = (req: Request): boolean => {
+    if (authStore.isSetupRequired()) {
+      return false;
+    }
+
+    const cookies = parseCookies(req.headers.cookie);
+    if (verifySessionCookie(cookies[SESSION_COOKIE_NAME])) {
+      return true;
+    }
+
+    const credentials = parseBasicCredentials(req.headers.authorization);
+    if (
+      credentials &&
+      safeTokenEqual(credentials.username, 'mostrifier') &&
+      verifyPassword(credentials.password)
+    ) {
+      return true;
+    }
+
+    return false;
+  };
+
+  const issueSessionCookie = (req: Request, res: Response): void => {
+    const sessionId = crypto.randomBytes(16).toString('base64url');
+    const exp = Date.now() + SESSION_TTL_MS;
+    const payload = `${sessionId}.${exp}`;
+    const sig = signSessionPayload(payload);
+    if (!sig) {
+      throw new Error('Cannot issue a session cookie before a password is configured');
+    }
+    const value = `${payload}.${sig}`;
+    const attrs = [
+      `${SESSION_COOKIE_NAME}=${value}`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Strict',
+      `Max-Age=${SESSION_TTL_SECONDS}`
+    ];
+    if (isSecureRequest(req)) attrs.push('Secure');
+    res.setHeader('Set-Cookie', attrs.join('; '));
+  };
+
+  const clearSessionCookie = (req: Request, res: Response): void => {
+    const cookies = parseCookies(req.headers.cookie);
+    const parsed = verifySessionCookie(cookies[SESSION_COOKIE_NAME]);
+    if (parsed) {
+      pruneRevokedSessions(Date.now());
+      revokedSessions.set(parsed.id, parsed.exp);
+    }
+    const attrs = [`${SESSION_COOKIE_NAME}=`, 'Path=/', 'HttpOnly', 'SameSite=Strict', 'Max-Age=0'];
+    if (isSecureRequest(req)) attrs.push('Secure');
+    res.setHeader('Set-Cookie', attrs.join('; '));
+  };
+
+  const clearRevokedSessions = (): void => {
+    revokedSessions.clear();
+  };
 
   const headers: RequestHandler = (_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -160,24 +283,43 @@ export function createWebSecurity(options: WebSecurityOptions): {
     next();
   };
 
+  const PUBLIC_AUTH_PATHS = new Set([
+    '/api/auth/setup',
+    '/api/auth/login',
+    '/api/auth/logout',
+    '/api/auth/session'
+  ]);
+  const PUBLIC_STATIC_PATHS = new Set([
+    '/',
+    '/index.html',
+    '/style.css',
+    '/app.js',
+    '/icon.png',
+    '/favicon.png'
+  ]);
+
   const authenticate: RequestHandler = (req, res, next) => {
     if (req.path === '/api/health' && req.method === 'GET') {
       next();
       return;
     }
 
-    const credentials = parseBasicCredentials(req.headers.authorization);
-    if (
-      credentials &&
-      safeTokenEqual(credentials.username, 'mostrifier') &&
-      safeTokenEqual(credentials.password, authToken)
-    ) {
+    if (PUBLIC_AUTH_PATHS.has(req.path)) {
+      next();
+      return;
+    }
+
+    if (req.method === 'GET' && PUBLIC_STATIC_PATHS.has(req.path)) {
+      next();
+      return;
+    }
+
+    if (isAuthenticated(req)) {
       next();
       return;
     }
 
     authFailureLimit(req, res, () => {
-      res.setHeader('WWW-Authenticate', 'Basic realm="Mostrifier", charset="UTF-8"');
       res.status(401).json({ error: 'Authentication required' });
     });
   };
@@ -218,14 +360,20 @@ export function createWebSecurity(options: WebSecurityOptions): {
   };
 
   return {
-    authToken,
+    authStore,
     allowedHosts,
     headers,
     hostGuard,
     authenticate,
     mutationGuard,
     mutationRateLimit: createRateLimiter({ prefix: 'mutation', windowMs: 60_000, max: 120 }),
-    expensiveRateLimit: createRateLimiter({ prefix: 'expensive', windowMs: 60_000, max: 20 })
+    expensiveRateLimit: createRateLimiter({ prefix: 'expensive', windowMs: 60_000, max: 20 }),
+    authFailureLimit,
+    verifyPassword,
+    isAuthenticated,
+    issueSessionCookie,
+    clearSessionCookie,
+    clearRevokedSessions
   };
 }
 

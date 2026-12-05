@@ -27,6 +27,7 @@ import { OrderRepository } from '../storage/orderRepo.js';
 import { StatsRepository } from '../storage/statsRepo.js';
 import { LogEntry, logger } from '../utils/logger.js';
 import { APP_VERSION } from '../utils/version.js';
+import { AuthStore } from './authStore.js';
 import { asyncHandler, createWebSecurity } from './security.js';
 
 const log = logger.child('web');
@@ -102,6 +103,7 @@ export class WebServer {
   private sockets = new Set<Socket>();
   private readonly host: string;
   private readonly port: number;
+  private readonly authStore: AuthStore;
   private readonly security: ReturnType<typeof createWebSecurity>;
 
   constructor(private readonly deps: WebServerDeps) {
@@ -110,9 +112,10 @@ export class WebServer {
     this.app.set('case sensitive routing', true);
     this.host = deps.host || process.env.WEB_HOST || '127.0.0.1';
     this.port = deps.port || parseInt(process.env.WEB_PORT || '12598', 10);
+    this.authStore = new AuthStore(deps.configStore.getDatabase(), deps.authToken);
     this.security = createWebSecurity({
       port: this.port,
-      authToken: deps.authToken,
+      authStore: this.authStore,
       allowedHosts: deps.allowedHosts
     });
 
@@ -208,6 +211,128 @@ export class WebServer {
     // Health endpoint (used by Docker / Start9 / Umbrel)
     this.app.get('/api/health', (_req: Request, res: Response) => {
       res.json({ status: 'ok', version: APP_VERSION });
+    });
+
+    // Session authentication endpoints (used by the Web UI setup & login screen)
+    this.app.get('/api/auth/session', (req: Request, res: Response) => {
+      const info = this.authStore.getInfo();
+      res.json({
+        authenticated: this.security.isAuthenticated(req),
+        setupRequired: info.setupRequired,
+        canChangePassword: info.canChangePassword,
+        authSource: info.source,
+        version: APP_VERSION
+      });
+    });
+
+    this.app.post('/api/auth/setup', (req: Request, res: Response) => {
+      if (!this.authStore.isSetupRequired()) {
+        res.status(409).json({ error: 'Admin password has already been configured' });
+        return;
+      }
+
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const confirmPassword =
+        typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : undefined;
+
+      if (confirmPassword !== undefined && password !== confirmPassword) {
+        res.status(400).json({ error: 'Passwords do not match' });
+        return;
+      }
+
+      try {
+        this.authStore.setupInitialPassword(password);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid password' });
+        return;
+      }
+
+      this.security.clearRevokedSessions();
+      this.security.issueSessionCookie(req, res);
+      res.json({
+        authenticated: true,
+        setupRequired: false,
+        canChangePassword: this.authStore.canChangePassword()
+      });
+    });
+
+    this.app.post('/api/auth/login', (req: Request, res: Response) => {
+      if (this.authStore.isSetupRequired()) {
+        res.status(409).json({ error: 'Initial password setup is required first' });
+        return;
+      }
+
+      const candidate =
+        typeof req.body?.password === 'string'
+          ? req.body.password
+          : typeof req.body?.token === 'string'
+            ? req.body.token
+            : '';
+
+      if (!candidate || !this.security.verifyPassword(candidate)) {
+        this.security.authFailureLimit(req, res, () => {
+          res.status(401).json({ error: 'Incorrect password' });
+        });
+        return;
+      }
+
+      this.security.issueSessionCookie(req, res);
+      res.json({
+        authenticated: true,
+        canChangePassword: this.authStore.canChangePassword()
+      });
+    });
+
+    this.app.post('/api/auth/logout', (req: Request, res: Response) => {
+      this.security.clearSessionCookie(req, res);
+      res.json({ authenticated: false });
+    });
+
+    // Change password (requires authenticated session; only available when password is stored in SQLite)
+    this.app.post('/api/auth/password', (req: Request, res: Response) => {
+      if (!this.authStore.canChangePassword()) {
+        res.status(403).json({
+          error: 'Password is managed by the WEB_AUTH_TOKEN environment variable and cannot be changed in the UI'
+        });
+        return;
+      }
+
+      const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      const confirmPassword =
+        typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : undefined;
+
+      if (!currentPassword || !newPassword) {
+        res.status(400).json({ error: 'Current password and new password are required' });
+        return;
+      }
+
+      if (confirmPassword !== undefined && newPassword !== confirmPassword) {
+        res.status(400).json({ error: 'New passwords do not match' });
+        return;
+      }
+
+      try {
+        this.authStore.changePassword(currentPassword, newPassword);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to update password';
+        if (message === 'Current password is incorrect') {
+          this.security.authFailureLimit(req, res, () => {
+            res.status(401).json({ error: message });
+          });
+          return;
+        }
+        res.status(400).json({ error: message });
+        return;
+      }
+
+      // Close existing SSE streams and rotate the caller's session cookie so other devices are signed out
+      for (const clientRes of Array.from(this.sseClients.keys())) {
+        this.closeSSEClient(clientRes);
+      }
+      this.security.clearRevokedSessions();
+      this.security.issueSessionCookie(req, res);
+      res.json({ success: true, message: 'Password updated. Other sessions have been signed out.' });
     });
 
     // Overview status

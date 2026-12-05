@@ -5,10 +5,105 @@ const state = {
   nodes: [],
   orders: [],
   waGroups: [],
-  selectedCurrenciesInModal: new Set()
+  selectedCurrenciesInModal: new Set(),
+  appInitialized: false,
+  sse: null,
+  pollTimer: null,
+  authSetupRequired: false,
+  canChangePassword: false
 };
 
 const $ = (id) => document.getElementById(id);
+
+function evaluatePassword(password) {
+  const checks = {
+    length: password.length >= 12,
+    letter: /[A-Za-z]/.test(password),
+    number: /\d/.test(password),
+    special: /[^A-Za-z0-9]/.test(password)
+  };
+  const valid = checks.length && checks.letter && checks.number && checks.special;
+
+  if (!password) {
+    return { checks, valid: false, percent: 0, level: '', label: 'Enter a password' };
+  }
+
+  let score = 0;
+  if (password.length >= 8) score += 1;
+  if (checks.length) score += 2;
+  if (password.length >= 16) score += 1;
+  if (checks.letter) score += 1;
+  if (/[A-Z]/.test(password) && /[a-z]/.test(password)) score += 1;
+  if (checks.number) score += 1;
+  if (checks.special) score += 1;
+
+  if (!valid && score <= 3) {
+    return { checks, valid, percent: 25, level: 'weak', label: 'Weak' };
+  }
+  if (!valid || score <= 5) {
+    return { checks, valid, percent: 55, level: 'fair', label: 'Fair' };
+  }
+  if (score <= 7) {
+    return { checks, valid, percent: 80, level: 'good', label: 'Good' };
+  }
+  return { checks, valid, percent: 100, level: 'strong', label: 'Strong' };
+}
+
+function updatePasswordStrengthUI(prefix, password, confirmValue) {
+  const result = evaluatePassword(password);
+  const labelEl = $(`${prefix}-strength-label`);
+  const fillEl = $(`${prefix}-strength-fill`);
+  const checksEl = $(`${prefix}-strength-checks`);
+  const matchEl = $(`${prefix}-match-hint`);
+
+  if (labelEl) {
+    labelEl.textContent = password ? result.label : (prefix === 'set' ? 'Enter a new password' : 'Enter a password');
+    if (result.level) labelEl.dataset.level = result.level;
+    else delete labelEl.dataset.level;
+  }
+  if (fillEl) {
+    fillEl.style.width = `${result.percent}%`;
+    if (result.level) fillEl.dataset.level = result.level;
+    else delete fillEl.dataset.level;
+  }
+  if (checksEl) {
+    checksEl.querySelectorAll('li[data-check]').forEach((item) => {
+      item.classList.toggle('met', Boolean(result.checks[item.dataset.check]));
+    });
+  }
+  if (matchEl) {
+    if (!confirmValue) {
+      matchEl.textContent = '';
+      matchEl.className = 'form-hint';
+    } else if (password === confirmValue) {
+      matchEl.textContent = 'Passwords match';
+      matchEl.className = 'form-hint match-ok';
+    } else {
+      matchEl.textContent = 'Passwords do not match';
+      matchEl.className = 'form-hint match-err';
+    }
+  }
+  return result;
+}
+
+function renderPasswordSettingsCard() {
+  const form = $('change-password-form');
+  const notice = $('password-env-notice');
+  const chip = $('password-source-chip');
+  if (!form || !notice || !chip) return;
+
+  if (state.canChangePassword) {
+    form.hidden = false;
+    notice.hidden = true;
+    chip.textContent = 'Managed in app';
+    chip.className = 'chip chip-lime';
+  } else {
+    form.hidden = true;
+    notice.hidden = false;
+    chip.textContent = 'Managed by environment';
+    chip.className = 'chip';
+  }
+}
 
 function toast(message, isError = false) {
   const stack = $('toast-stack');
@@ -19,12 +114,80 @@ function toast(message, isError = false) {
   setTimeout(() => el.remove(), 4200);
 }
 
+function stopLiveUpdates() {
+  if (state.sse) {
+    state.sse.close();
+    state.sse = null;
+  }
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+}
+
+function showAuthGate(errorMessage = '', setupRequired = state.authSetupRequired) {
+  stopLiveUpdates();
+  state.authSetupRequired = Boolean(setupRequired);
+  $('app-shell').hidden = true;
+  $('auth-gate').hidden = false;
+
+  const isSetup = state.authSetupRequired;
+  $('auth-setup-banner').hidden = !isSetup;
+  $('auth-setup-fields').hidden = !isSetup;
+  $('auth-password-label').textContent = isSetup ? 'Create Password' : 'Password';
+  $('auth-copy').textContent = isSetup
+    ? 'Set a strong password to protect your Mostrifier dashboard. You can change it later in Settings.'
+    : 'Enter your password to unlock Mostrifier.';
+  $('auth-submit-btn').textContent = isSetup ? 'Create Password & Continue' : 'Unlock Mostrifier';
+
+  const input = $('auth-password-input');
+  const confirmInput = $('auth-password-confirm');
+  if (input) {
+    input.value = '';
+    input.type = 'password';
+    input.autocomplete = isSetup ? 'new-password' : 'current-password';
+    input.placeholder = isSetup ? 'At least 12 characters' : 'Enter your password';
+    $('auth-reveal-btn').textContent = 'Show';
+    $('auth-reveal-btn').setAttribute('aria-label', 'Show password');
+  }
+  if (confirmInput) {
+    confirmInput.value = '';
+    confirmInput.type = 'password';
+    confirmInput.required = isSetup;
+    $('auth-confirm-reveal-btn').textContent = 'Show';
+    $('auth-confirm-reveal-btn').setAttribute('aria-label', 'Show confirmation password');
+  }
+  updatePasswordStrengthUI('auth', '', '');
+
+  const errEl = $('auth-error');
+  if (errorMessage) {
+    errEl.textContent = errorMessage;
+    errEl.hidden = false;
+  } else {
+    errEl.textContent = '';
+    errEl.hidden = true;
+  }
+
+  if (input) input.focus();
+}
+
+function showAppShell() {
+  $('auth-gate').hidden = true;
+  $('app-shell').hidden = false;
+  renderPasswordSettingsCard();
+}
+
 async function api(path, options = {}) {
   const res = await fetch(path, {
+    credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    showAuthGate('Your session expired. Sign in again.', false);
+    throw new Error(data.error || 'Authentication required');
+  }
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }
@@ -35,16 +198,20 @@ async function api(path, options = {}) {
 function initTheme() {
   const saved = localStorage.getItem('mostrifier-theme') || 'dark';
   applyTheme(saved);
-  $('theme-toggle').addEventListener('click', () => {
+  const toggleTheme = () => {
     const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
     localStorage.setItem('mostrifier-theme', next);
     applyTheme(next);
-  });
+  };
+  $('theme-toggle').addEventListener('click', toggleTheme);
+  $('auth-theme-toggle').addEventListener('click', toggleTheme);
 }
 
 function applyTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
-  $('theme-toggle').textContent = theme === 'dark' ? '☀️ Light' : '🌙 Dark';
+  const label = theme === 'dark' ? '☀️ Light' : '🌙 Dark';
+  $('theme-toggle').textContent = label;
+  $('auth-theme-toggle').textContent = label;
 }
 
 // Navigation
@@ -620,7 +787,12 @@ async function loadOrders() {
 }
 
 function initSSE() {
+  if (state.sse) {
+    state.sse.close();
+    state.sse = null;
+  }
   const es = new EventSource('/api/events');
+  state.sse = es;
   es.addEventListener('channel', (ev) => {
     const updated = JSON.parse(ev.data);
     if (!state.status) return;
@@ -793,6 +965,52 @@ function bindEvents() {
     saveConfigPatch({ reconcileIntervalMinutes, orderLinkTemplate }, 'General settings saved');
   });
 
+  // Change password (Settings tab)
+  const setNewPw = $('set-new-password');
+  const setConfirmPw = $('set-confirm-password');
+  const refreshSetStrength = () => updatePasswordStrengthUI('set', setNewPw.value, setConfirmPw.value);
+  setNewPw.addEventListener('input', refreshSetStrength);
+  setConfirmPw.addEventListener('input', refreshSetStrength);
+
+  $('change-password-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const currentPassword = $('set-current-password').value;
+    const newPassword = setNewPw.value;
+    const confirmPassword = setConfirmPw.value;
+
+    if (!currentPassword) {
+      return toast('Enter your current password', true);
+    }
+    const check = evaluatePassword(newPassword);
+    if (!check.valid) {
+      return toast('New password must be 12+ characters with a letter, number, and special character', true);
+    }
+    if (newPassword !== confirmPassword) {
+      return toast('New passwords do not match', true);
+    }
+
+    const btn = $('change-password-btn');
+    btn.disabled = true;
+    btn.textContent = 'Updating...';
+    try {
+      const res = await api('/api/auth/password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword, confirmPassword })
+      });
+      $('set-current-password').value = '';
+      setNewPw.value = '';
+      setConfirmPw.value = '';
+      updatePasswordStrengthUI('set', '', '');
+      initSSE();
+      toast(res.message || 'Password updated');
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Update Password';
+    }
+  });
+
   $('clear-orders-btn').addEventListener('click', async () => {
     if (!confirm('Clear all tracked order history? Existing active orders may be re-notified on next sync.')) return;
     try {
@@ -824,6 +1042,121 @@ function bindEvents() {
       toast(err.message, true);
     }
   });
+
+  $('logout-btn').addEventListener('click', async () => {
+    try {
+      await api('/api/auth/logout', { method: 'POST', body: '{}' });
+    } catch {
+      // Lock UI even if server response fails.
+    }
+    showAuthGate();
+  });
+}
+
+function initAuthForm() {
+  const input = $('auth-password-input');
+  const confirmInput = $('auth-password-confirm');
+  const revealBtn = $('auth-reveal-btn');
+  const confirmRevealBtn = $('auth-confirm-reveal-btn');
+  const submitBtn = $('auth-submit-btn');
+  const errorEl = $('auth-error');
+
+  const bindReveal = (field, btn, label) => {
+    btn.addEventListener('click', () => {
+      const showing = field.type === 'text';
+      field.type = showing ? 'password' : 'text';
+      btn.textContent = showing ? 'Show' : 'Hide';
+      btn.setAttribute('aria-label', showing ? `Show ${label}` : `Hide ${label}`);
+    });
+  };
+
+  bindReveal(input, revealBtn, 'password');
+  bindReveal(confirmInput, confirmRevealBtn, 'confirmation password');
+
+  const refreshSetupStrength = () => {
+    if (!state.authSetupRequired) return;
+    updatePasswordStrengthUI('auth', input.value, confirmInput.value);
+  };
+  input.addEventListener('input', refreshSetupStrength);
+  confirmInput.addEventListener('input', refreshSetupStrength);
+
+  $('auth-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const password = input.value;
+
+    if (state.authSetupRequired) {
+      const confirmPassword = confirmInput.value;
+      const check = evaluatePassword(password);
+      if (!check.valid) {
+        errorEl.textContent = 'Password must be at least 12 characters and include a letter, number, and special character.';
+        errorEl.hidden = false;
+        input.focus();
+        return;
+      }
+      if (password !== confirmPassword) {
+        errorEl.textContent = 'Passwords do not match. Please type both again.';
+        errorEl.hidden = false;
+        confirmInput.focus();
+        return;
+      }
+
+      errorEl.hidden = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Creating password...';
+
+      try {
+        const res = await api('/api/auth/setup', {
+          method: 'POST',
+          body: JSON.stringify({ password, confirmPassword })
+        });
+        state.authSetupRequired = false;
+        state.canChangePassword = Boolean(res.canChangePassword);
+        input.value = '';
+        confirmInput.value = '';
+        await loadApp();
+        toast('Password created! Welcome to Mostrifier.');
+      } catch (err) {
+        errorEl.textContent = err.message || 'Unable to create password';
+        errorEl.hidden = false;
+        input.focus();
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = state.authSetupRequired ? 'Create Password & Continue' : 'Unlock Mostrifier';
+      }
+      return;
+    }
+
+    if (!password) {
+      errorEl.textContent = 'Enter your password to sign in.';
+      errorEl.hidden = false;
+      input.focus();
+      return;
+    }
+
+    errorEl.hidden = true;
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Signing in...';
+
+    try {
+      const res = await api('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ password })
+      });
+      if (typeof res.canChangePassword === 'boolean') {
+        state.canChangePassword = res.canChangePassword;
+      }
+      input.value = '';
+      await loadApp();
+    } catch (err) {
+      errorEl.textContent = err.message || 'Incorrect password';
+      errorEl.hidden = false;
+      input.focus();
+      input.select();
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Unlock Mostrifier';
+    }
+  });
 }
 
 function escapeHtml(str) {
@@ -834,10 +1167,12 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-async function bootstrap() {
-  initTheme();
-  initNavigation();
-  bindEvents();
+async function loadApp() {
+  if (!state.appInitialized) {
+    initNavigation();
+    bindEvents();
+    state.appInitialized = true;
+  }
 
   try {
     const [meta, config, status, logs] = await Promise.all([
@@ -860,16 +1195,42 @@ async function bootstrap() {
 
     renderConfig();
     renderStatus();
+    $('logs-console').innerHTML = '';
     logs.forEach(appendLog);
     await Promise.all([loadOrders(), loadNodes()]);
+    showAppShell();
     initSSE();
 
-    setInterval(() => {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(() => {
       loadStatus().catch(() => {});
       loadOrders().catch(() => {});
     }, 15000);
   } catch (err) {
-    toast(`Initialization error: ${err.message}`, true);
+    if ($('auth-gate').hidden) {
+      toast(`Initialization error: ${err.message}`, true);
+    }
+  }
+}
+
+async function bootstrap() {
+  initTheme();
+  initAuthForm();
+
+  try {
+    const session = await api('/api/auth/session');
+    if (session.version) {
+      $('auth-version').textContent = `⚡ v${session.version}`;
+    }
+    state.authSetupRequired = Boolean(session.setupRequired);
+    state.canChangePassword = Boolean(session.canChangePassword);
+    if (session.authenticated) {
+      await loadApp();
+    } else {
+      showAuthGate('', state.authSetupRequired);
+    }
+  } catch (err) {
+    showAuthGate(err.message || 'Unable to reach Mostrifier');
   }
 }
 

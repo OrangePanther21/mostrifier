@@ -3,8 +3,8 @@
 # - Binds strictly to 127.0.0.1:12598 on the VPS host (never exposed to the public internet).
 # - Access the Web UI privately from your computer via an encrypted SSH tunnel:
 #     ssh -N -L 127.0.0.1:12598:127.0.0.1:12598 user@your-vps-ip
-#   Then open http://127.0.0.1:12598 in your browser.
-#   Basic Auth username: mostrifier; password: WEB_AUTH_TOKEN.
+#   Then open http://127.0.0.1:12598 in your browser and sign in with WEB_AUTH_TOKEN.
+#   (HTTP Basic Auth with username "mostrifier" and password WEB_AUTH_TOKEN is also supported.)
 #
 # Required .env settings (no mutable image default and no shared authentication secret):
 #   MOSTRIFIER_IMAGE=ghcr.io/orangepanther21/mostrifier@sha256:<release-digest>

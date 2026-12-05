@@ -61,7 +61,7 @@ Open the private SSH tunnel:
 ssh -N -L 127.0.0.1:12598:127.0.0.1:12598 user@your-vps-ip
 ```
 
-Then open **`http://127.0.0.1:12598`**. At the browser's Basic Auth prompt, use username **`mostrifier`** and the value of `WEB_AUTH_TOKEN` as the password. Close the tunnel when you are finished.
+Then open **`http://127.0.0.1:12598`** and enter your `WEB_AUTH_TOKEN` on the login screen (HTTP Basic Auth with username **`mostrifier`** is also supported for API/scripted clients). Close the tunnel when you are finished.
 
 ### 2. Umbrel
 
@@ -90,8 +90,6 @@ npm install
 cp .env.example .env
 ```
 
-Set `WEB_AUTH_TOKEN` in `.env` to a unique value generated with `openssl rand -hex 32`, then run:
-
 ```bash
 # Run with live Nostr relays
 npm run dev
@@ -100,7 +98,7 @@ npm run dev
 MOSTRO_USE_MOCK=true npm run dev
 ```
 
-Open `http://127.0.0.1:12598` and authenticate with username `mostrifier` and your token.
+Open `http://127.0.0.1:12598` to create your dashboard password on first run (you can change it anytime in **Settings**, or pre-configure `WEB_AUTH_TOKEN` in `.env` for headless/environment-managed setups).
 
 ### Scripts
 
