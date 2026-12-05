@@ -4,23 +4,48 @@
 # - Access the Web UI privately from your computer via an encrypted SSH tunnel:
 #     ssh -N -L 127.0.0.1:12598:127.0.0.1:12598 user@your-vps-ip
 #   Then open http://127.0.0.1:12598 in your browser.
+#   Basic Auth username: mostrifier; password: WEB_AUTH_TOKEN.
+#
+# Required .env settings (no mutable image default and no shared authentication secret):
+#   MOSTRIFIER_IMAGE=ghcr.io/orangepanther21/mostrifier@sha256:<release-digest>
+#   WEB_AUTH_TOKEN=<a unique token generated with: openssl rand -hex 32>
+# A release tag is also accepted for MOSTRIFIER_IMAGE, but an immutable digest is preferred.
 #
 # Updating on VPS (preserves ./data including SQLite & WhatsApp session):
 #   docker compose pull && docker compose up -d
 
 services:
   mostrifier:
-    image: ${MOSTRIFIER_IMAGE:-ghcr.io/orangepanther21/mostrifier:latest}
+    image: "${MOSTRIFIER_IMAGE:?Set MOSTRIFIER_IMAGE to a release tag or immutable digest}"
     container_name: mostrifier
     restart: unless-stopped
+    user: "node"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    cpus: 0.50
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
     ports:
       # Loopback-only binding on the VPS!
       - "127.0.0.1:12598:12598"
     volumes:
-      - ./data:/data
+      # On Linux, ensure ./data is writable by UID/GID 1000 before first start.
+      - ./data:/data:rw
     environment:
       WEB_HOST: 0.0.0.0
       WEB_PORT: 12598
+      WEB_AUTH_TOKEN: "${WEB_AUTH_TOKEN:?Set WEB_AUTH_TOKEN to a unique random token}"
+      WEB_ALLOWED_HOSTS: "${WEB_ALLOWED_HOSTS:-127.0.0.1:12598,localhost:12598,[::1]:12598}"
       DATA_DIR: /data
       LOG_LEVEL: ${LOG_LEVEL:-info}
       NOSTR_RELAYS: ${NOSTR_RELAYS:-wss://relay.mostro.network,wss://nos.lol,wss://relay.damus.io}
@@ -29,4 +54,3 @@ services:
       ORDER_LINK_TEMPLATE: ${ORDER_LINK_TEMPLATE:-https://mostro.network/app/#/order_link?link={mostroLink}}
       WHATSAPP_ENABLED: ${WHATSAPP_ENABLED:-true}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
-    mem_limit: 256m

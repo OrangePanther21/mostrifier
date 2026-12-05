@@ -12,12 +12,20 @@ import {
   parseNodeProfileEvent,
   parseOrderEvent,
   parseRelayListEvent,
-  sanitizeRelayUrl
+  sanitizeRelayUrl,
+  isValidNostrEvent,
+  verifyNostrEvent
 } from './parser.js';
 import { MostroOrder, OrderMonitor, RelayStatus } from './types.js';
 import { logger } from '../utils/logger.js';
 
 const log = logger.child('mostro-monitor');
+const MAX_ORDER_REVISIONS = 5000;
+
+interface OrderRevision {
+  createdAt: number;
+  eventId: string;
+}
 
 /**
  * Monitors Mostro nodes on Nostr relays:
@@ -33,9 +41,10 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
   private nextReconcileTime: number | null = null;
   private reconciling = false;
   private running = false;
+  private generation = 0;
 
-  /** Highest event created_at seen per orderKey to ensure newest revision wins across relays */
-  private latestEventTs = new Map<string, number>();
+  /** Bounded LRU revisions: created_at first, then event id for deterministic ties. */
+  private latestOrderEvents = new Map<string, OrderRevision>();
 
   constructor(
     private readonly configStore: ConfigStore,
@@ -51,21 +60,29 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
   async start(): Promise<void> {
     if (this.running) return;
     this.running = true;
+    const generation = ++this.generation;
     const cfg = this.configStore.get();
 
-    const bootstrapRelays = cfg.relays
-      .map((u) => sanitizeRelayUrl(u, cfg.allowLocalRelays))
-      .filter((u): u is string => Boolean(u));
+    const noSelectedNodes = cfg.nodeMonitorMode === 'selected' && cfg.selectedNodes.length === 0;
+    const bootstrapRelays = noSelectedNodes
+      ? []
+      : cfg.relays
+          .map((u) => sanitizeRelayUrl(u, cfg.allowLocalRelays))
+          .filter((u): u is string => Boolean(u));
 
     log.info(`Starting Mostro Nostr monitor with ${bootstrapRelays.length} bootstrap relays`);
-    this.pool.setRelays(bootstrapRelays, 'bootstrap');
+    this.pool.setRelays(bootstrapRelays, 'bootstrap', cfg.allowLocalRelays);
+    if (noSelectedNodes) this.pool.setRelays([], 'nip65', cfg.allowLocalRelays);
 
     // Wait briefly for initial connections before opening subscriptions
-    await new Promise((r) => setTimeout(r, 1500));
+    if (!noSelectedNodes) await new Promise((r) => setTimeout(r, 1500));
+    if (!this.running || generation !== this.generation) return;
 
     this.setupLiveSubscriptions();
-    await this.refreshNodeRelaysAndMetadata();
-    await this.reconcileNow();
+    await this.refreshNodeRelaysAndMetadata(generation);
+    if (!this.running || generation !== this.generation) return;
+    await this.reconcileNow(generation);
+    if (!this.running || generation !== this.generation) return;
     this.scheduleReconciliation();
 
     // Refresh NIP-65 relay lists every 6 hours
@@ -78,6 +95,7 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
 
   async stop(): Promise<void> {
     this.running = false;
+    this.generation++;
     if (this.reconcileTimer) {
       clearInterval(this.reconcileTimer);
       this.reconcileTimer = null;
@@ -94,16 +112,21 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
 
   async applyConfigUpdate(): Promise<void> {
     if (!this.running) return;
+    const generation = ++this.generation;
     const cfg = this.configStore.get();
-    const bootstrapRelays = cfg.relays
-      .map((u) => sanitizeRelayUrl(u, cfg.allowLocalRelays))
-      .filter((u): u is string => Boolean(u));
+    const noSelectedNodes = cfg.nodeMonitorMode === 'selected' && cfg.selectedNodes.length === 0;
+    const bootstrapRelays = noSelectedNodes
+      ? []
+      : cfg.relays
+          .map((u) => sanitizeRelayUrl(u, cfg.allowLocalRelays))
+          .filter((u): u is string => Boolean(u));
 
-    this.pool.setRelays(bootstrapRelays, 'bootstrap');
+    this.pool.setRelays(bootstrapRelays, 'bootstrap', cfg.allowLocalRelays);
+    if (noSelectedNodes) this.pool.setRelays([], 'nip65', cfg.allowLocalRelays);
     this.clearLiveSubscriptions();
     this.setupLiveSubscriptions();
     this.scheduleReconciliation();
-    await this.refreshNodeRelaysAndMetadata();
+    await this.refreshNodeRelaysAndMetadata(generation);
   }
 
   getRelayStatuses(): RelayStatus[] {
@@ -127,14 +150,68 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
 
   private getMonitoredAuthors(): string[] | undefined {
     const cfg = this.configStore.get();
-    if (cfg.nodeMonitorMode === 'selected' && cfg.selectedNodes.length > 0) {
-      return cfg.selectedNodes;
+    if (cfg.nodeMonitorMode === 'selected') {
+      // An empty selection means no authors, never an unfiltered subscription.
+      return cfg.selectedNodes.map((pubkey) => pubkey.toLowerCase());
     }
     return undefined;
   }
 
+  private isAuthorAllowed(pubkey: string): boolean {
+    const authors = this.getMonitoredAuthors();
+    return authors === undefined || authors.includes(pubkey.toLowerCase());
+  }
+
+  private nodeWriteOptions(pubkey: string) {
+    const cfg = this.configStore.get();
+    const selected = cfg.nodeMonitorMode === 'selected' ? cfg.selectedNodes : [];
+    return {
+      protected: selected.some((selectedPubkey) => selectedPubkey.toLowerCase() === pubkey.toLowerCase()),
+      protectedPubkeys: selected
+    };
+  }
+
+  private compareRevisions(
+    createdAt: number,
+    eventId: string,
+    previous: OrderRevision | undefined
+  ): boolean {
+    if (!previous) return true;
+    if (createdAt !== previous.createdAt) return createdAt > previous.createdAt;
+    // Lexicographic comparison is locale-independent and matches storage's
+    // conflict rule. Exact duplicates do not need to be emitted again.
+    return eventId > previous.eventId;
+  }
+
+  private shouldEmitOrder(order: MostroOrder, retryIfMissing = false): boolean {
+    const eventId = order.eventId || '';
+    const previous = this.latestOrderEvents.get(order.orderKey);
+    if (!this.compareRevisions(order.eventCreatedAt, eventId, previous)) {
+      const isSameRevision =
+        previous?.createdAt === order.eventCreatedAt && previous.eventId === eventId;
+      return Boolean(
+        retryIfMissing &&
+        isSameRevision &&
+        !this.orderRepo.getOrder(order.orderKey)
+      );
+    }
+
+    this.latestOrderEvents.delete(order.orderKey);
+    this.latestOrderEvents.set(order.orderKey, { createdAt: order.eventCreatedAt, eventId });
+    while (this.latestOrderEvents.size > MAX_ORDER_REVISIONS) {
+      const oldest = this.latestOrderEvents.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.latestOrderEvents.delete(oldest);
+    }
+    return true;
+  }
+
   private setupLiveSubscriptions(): void {
     const authors = this.getMonitoredAuthors();
+    if (authors && authors.length === 0) {
+      log.info('Selected-node mode has no selected nodes; live monitoring disabled');
+      return;
+    }
     const sinceRecent = Math.floor(Date.now() / 1000) - 24 * 60 * 60;
 
     // 1. Orders subscription (kind 38383)
@@ -156,7 +233,9 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
       {
         kinds: [MOSTRO_KINDS.INFO],
         '#y': ['mostro'],
-        since: Math.floor(Date.now() / 1000) - 7 * 24 * 60 * 60
+        '#z': ['info'],
+        since: Math.floor(Date.now() / 1000) - 7 * 24 * 60 * 60,
+        ...(authors ? { authors } : {})
       },
       {
         kinds: [MOSTRO_KINDS.HEALTH],
@@ -170,6 +249,13 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
         ...(authors ? { authors } : {})
       }
     ];
+    if (authors) {
+      metaFilters.push({
+        kinds: [MOSTRO_KINDS.PROFILE],
+        authors,
+        since: Math.floor(Date.now() / 1000) - 7 * 24 * 60 * 60
+      });
+    }
 
     const metaSubId = this.pool.subscribe(metaFilters, (event) => {
       this.handleMetadataEvent(event);
@@ -186,21 +272,10 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
     const order = parseOrderEvent(event);
     if (!order) return;
 
-    const cfg = this.configStore.get();
-    if (
-      cfg.nodeMonitorMode === 'selected' &&
-      cfg.selectedNodes.length > 0 &&
-      !cfg.selectedNodes.includes(order.nodePubkey)
-    ) {
-      return;
-    }
+    if (!this.isAuthorAllowed(order.nodePubkey)) return;
 
-    // Conflict resolution across relays: newest created_at wins
-    const prevTs = this.latestEventTs.get(order.orderKey);
-    if (prevTs !== undefined && prevTs > order.eventCreatedAt) {
-      return;
-    }
-    this.latestEventTs.set(order.orderKey, order.eventCreatedAt);
+    // Conflict resolution across relays: newest created_at, then event id.
+    if (!this.shouldEmitOrder(order)) return;
 
     // Ensure node exists in repo even if we haven't seen its kind 38385 yet
     const existingNode = this.orderRepo.getNode(order.nodePubkey);
@@ -211,7 +286,7 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
         name: order.nodeName,
         lastSeenAt: order.eventCreatedAt * 1000
       };
-      this.orderRepo.upsertNode(stubNode);
+      this.orderRepo.upsertNode(stubNode, this.nodeWriteOptions(order.nodePubkey));
       this.emit('nodeDiscovered', stubNode);
     } else if (!order.nodeName && existingNode.name) {
       order.nodeName = existingNode.name;
@@ -221,10 +296,18 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
   }
 
   private handleMetadataEvent(event: NostrEvent): void {
+    if (!isValidNostrEvent(event) || !this.isAuthorAllowed(event.pubkey)) return;
     if (event.kind === MOSTRO_KINDS.INFO) {
       const info = parseNodeInfoEvent(event);
       if (info) {
-        this.orderRepo.upsertNode(info);
+        const accepted = this.orderRepo.upsertNodeEvent(
+          info,
+          'info',
+          event.created_at * 1000,
+          event.id,
+          this.nodeWriteOptions(info.pubkey)
+        );
+        if (!accepted) return;
         this.statsRepo.recordNodeCheck(info.pubkey, !info.maintenanceMode);
         this.emit('nodeDiscovered', this.orderRepo.getNode(info.pubkey) || info);
       }
@@ -233,8 +316,18 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
       if (profile && profile.pubkey) {
         const existing = this.orderRepo.getNode(profile.pubkey);
         if (existing) {
-          this.orderRepo.upsertNode({ ...existing, ...profile, lastSeenAt: Math.max(existing.lastSeenAt, profile.lastSeenAt || Date.now()) });
-          this.emit('nodeDiscovered', this.orderRepo.getNode(profile.pubkey)!);
+          const accepted = this.orderRepo.upsertNodeEvent(
+            {
+              ...existing,
+              ...profile,
+              lastSeenAt: Math.max(existing.lastSeenAt, profile.lastSeenAt || 0)
+            },
+            'profile',
+            event.created_at * 1000,
+            event.id,
+            this.nodeWriteOptions(profile.pubkey)
+          );
+          if (accepted) this.emit('nodeDiscovered', this.orderRepo.getNode(profile.pubkey)!);
         }
       }
     } else if (event.kind === MOSTRO_KINDS.HEALTH) {
@@ -242,60 +335,93 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
       if (health) {
         const existing = this.orderRepo.getNode(health.pubkey);
         if (existing) {
-          this.orderRepo.upsertNode({
-            ...existing,
-            healthStatus: health.status,
-            healthUpdatedAt: health.updatedAt,
-            lastSeenAt: Math.max(existing.lastSeenAt, health.updatedAt)
-          });
+          const accepted = this.orderRepo.upsertNodeEvent(
+            {
+              ...existing,
+              healthStatus: health.status,
+              healthUpdatedAt: health.updatedAt,
+              lastSeenAt: Math.max(existing.lastSeenAt, health.updatedAt)
+            },
+            'health',
+            event.created_at * 1000,
+            event.id,
+            this.nodeWriteOptions(health.pubkey)
+          );
+          if (!accepted) return;
           this.statsRepo.recordNodeCheck(health.pubkey, health.status === 'ok');
           this.emit('nodeDiscovered', this.orderRepo.getNode(health.pubkey)!);
         }
       }
     } else if (event.kind === MOSTRO_KINDS.EXCHANGE_RATES) {
+      // A valid Nostr signature proves control of a key, not that the key is a
+      // trusted price source. In discovery/all mode, use the Yadio fallback.
+      const cfg = this.configStore.get();
+      if (cfg.nodeMonitorMode !== 'selected' || cfg.selectedNodes.length === 0) return;
       const rates = parseExchangeRatesEvent(event);
-      if (rates) {
-        this.emit('ratesUpdated', rates);
-      }
+      if (rates) this.emit('ratesUpdated', rates);
     }
   }
 
-  private async refreshNodeRelaysAndMetadata(): Promise<void> {
+  private async refreshNodeRelaysAndMetadata(expectedGeneration = this.generation): Promise<void> {
+    if (!this.running || expectedGeneration !== this.generation) return;
     const cfg = this.configStore.get();
-    const knownPubkeys = new Set<string>([
-      ...cfg.selectedNodes,
-      ...this.orderRepo.listNodes().map((n) => n.pubkey)
-    ]);
+    const selectedAuthors = cfg.selectedNodes.map((pubkey) => pubkey.toLowerCase());
+    const knownPubkeys = new Set<string>(
+      cfg.nodeMonitorMode === 'selected'
+        ? selectedAuthors
+        : [...selectedAuthors, ...this.orderRepo.listNodes().map((node) => node.pubkey.toLowerCase())]
+    );
 
     // Ensure pinned nodes are seeded in DB
-    for (const pubkey of cfg.selectedNodes) {
+    for (const pubkey of selectedAuthors) {
       if (!this.orderRepo.getNode(pubkey)) {
-        this.orderRepo.upsertNode({
-          pubkey,
-          npub: pubkeyToNpub(pubkey),
-          lastSeenAt: 0
-        });
+        this.orderRepo.upsertNode(
+          {
+            pubkey,
+            npub: pubkeyToNpub(pubkey),
+            lastSeenAt: 0
+          },
+          { protected: true, protectedPubkeys: selectedAuthors }
+        );
       }
     }
 
-    if (knownPubkeys.size === 0) return;
+    if (knownPubkeys.size === 0) {
+      if (cfg.nodeMonitorMode === 'selected') this.pool.setRelays([], 'nip65', cfg.allowLocalRelays);
+      return;
+    }
     const authors = Array.from(knownPubkeys).slice(0, 100);
 
     const { events } = await this.pool.query(
       [
         { kinds: [MOSTRO_KINDS.PROFILE, MOSTRO_KINDS.RELAY_LIST], authors },
-        { kinds: [MOSTRO_KINDS.INFO], authors }
+        { kinds: [MOSTRO_KINDS.INFO], authors, '#y': ['mostro'], '#z': ['info'] }
       ],
       { timeoutMs: 6000 }
     );
+    if (!this.running || expectedGeneration !== this.generation) return;
 
     const nip65Relays = new Set<string>();
     const latestByAuthorKind = new Map<string, NostrEvent>();
 
     for (const ev of events) {
-      const key = `${ev.pubkey}:${ev.kind}`;
+      if (!isValidNostrEvent(ev)) continue;
+      try {
+        // Verify before newest-event selection so a forged candidate cannot
+        // shadow an older valid event from the same author/kind.
+        if (!verifyNostrEvent(ev)) continue;
+      } catch {
+        continue;
+      }
+      const author = ev.pubkey.toLowerCase();
+      if (!knownPubkeys.has(author) || !this.isAuthorAllowed(author)) continue;
+      const key = `${author}:${ev.kind}`;
       const existing = latestByAuthorKind.get(key);
-      if (!existing || ev.created_at > existing.created_at) {
+      if (
+        !existing ||
+        ev.created_at > existing.created_at ||
+        (ev.created_at === existing.created_at && ev.id.toLowerCase() > existing.id.toLowerCase())
+      ) {
         latestByAuthorKind.set(key, ev);
       }
     }
@@ -306,10 +432,16 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
         if (relays.length > 0) {
           const existing = this.orderRepo.getNode(ev.pubkey.toLowerCase());
           if (existing) {
-            this.orderRepo.upsertNode({ ...existing, relays, lastSeenAt: Math.max(existing.lastSeenAt, ev.created_at * 1000) });
+            this.orderRepo.upsertNodeEvent(
+              { ...existing, relays, lastSeenAt: Math.max(existing.lastSeenAt, ev.created_at * 1000) },
+              'relays',
+              ev.created_at * 1000,
+              ev.id,
+              this.nodeWriteOptions(ev.pubkey)
+            );
           }
           // Only auto-connect NIP-65 relays of monitored nodes (capped to avoid relay explosion)
-          if (cfg.nodeMonitorMode === 'selected' && cfg.selectedNodes.includes(ev.pubkey.toLowerCase())) {
+          if (cfg.nodeMonitorMode === 'selected' && selectedAuthors.includes(ev.pubkey.toLowerCase())) {
             for (const r of relays.slice(0, 5)) nip65Relays.add(r);
           }
         }
@@ -318,12 +450,13 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
       }
     }
 
-    if (nip65Relays.size > 0) {
-      this.pool.setRelays(Array.from(nip65Relays).slice(0, 12), 'nip65');
+    if (cfg.nodeMonitorMode === 'selected') {
+      this.pool.setRelays(Array.from(nip65Relays).slice(0, 12), 'nip65', cfg.allowLocalRelays);
     }
   }
 
   private scheduleReconciliation(): void {
+    if (!this.running) return;
     if (this.reconcileTimer) {
       clearInterval(this.reconcileTimer);
     }
@@ -338,28 +471,49 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
     log.info(`Reconciliation scheduled every ${this.configStore.get().reconcileIntervalMinutes} minute(s)`);
   }
 
+  /** Run retention locally even when every relay is unavailable. */
+  private runLocalCleanup(): void {
+    const cfg = this.configStore.get();
+    this.orderRepo.runRetentionCleanup({
+      selectedNodes: cfg.nodeMonitorMode === 'selected' ? cfg.selectedNodes : []
+    });
+    this.statsRepo.pruneOld();
+  }
+
   /**
    * Reconciles local tracked pending orders against live relay state.
-   * Safety rule: if NO relay answers, never touch or delete tracked orders.
+   * Absence from a selective relay response is never evidence of deletion:
+   * only signed terminal events, local expiration, and retention cleanup can
+   * remove an order.
    */
-  async reconcileNow(): Promise<void> {
-    if (this.reconciling) return;
+  async reconcileNow(expectedGeneration = this.generation): Promise<void> {
+    if (this.reconciling || !this.running || expectedGeneration !== this.generation) return;
     this.reconciling = true;
 
     try {
       const now = Date.now();
       const pendingOrders = this.orderRepo.getPendingOrders();
 
-      // 1. Check natural local expirations first (NIP-40 / expires_at)
+      // Check local expires_at and persisted NIP-40 expiration first.
       for (const row of pendingOrders) {
-        if (row.expires_at && row.expires_at <= now) {
-          log.info(`Order ${row.order_id} reached expires_at locally`);
+        if (
+          (typeof row.expires_at === 'number' && row.expires_at <= now) ||
+          (typeof row.expiration === 'number' && row.expiration <= now)
+        ) {
+          log.info(`Order ${row.order_id} reached a local expiration`);
           this.emit('orderMissing', row.order_key, 'expired');
         }
       }
 
-      // 2. Query relays for current state of orders
+      // Age or relay absence alone is not proof that an order is inactive.
+      // Hard storage caps bound non-expiring orders without deleting live ones.
+
       const authors = this.getMonitoredAuthors();
+      if (authors && authors.length === 0) {
+        log.debug('Reconciliation has no selected authors; skipping relay query');
+        return;
+      }
+
       const filter: Filter = {
         kinds: [MOSTRO_KINDS.ORDER],
         '#y': ['mostro'],
@@ -369,22 +523,26 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
       };
 
       const { events, respondedRelays } = await this.pool.query([filter], { timeoutMs: 10000 });
-
+      if (!this.running || expectedGeneration !== this.generation) return;
       if (respondedRelays.size === 0) {
-        log.warn('Reconciliation skipped: no Nostr relay responded (preserving tracked orders)');
+        log.warn('No Nostr relay responded; retaining orders and running local cleanup');
         return;
       }
 
-      // Deduplicate by orderKey keeping newest event
+      // Deduplicate by orderKey keeping newest created_at, then greatest id.
       const newestOrders = new Map<string, MostroOrder>();
       const seenNodes = new Set<string>();
-
       for (const ev of events) {
         const order = parseOrderEvent(ev);
-        if (!order) continue;
+        if (!order || !this.isAuthorAllowed(order.nodePubkey)) continue;
         seenNodes.add(order.nodePubkey);
         const existing = newestOrders.get(order.orderKey);
-        if (!existing || order.eventCreatedAt > existing.eventCreatedAt) {
+        if (
+          !existing ||
+          order.eventCreatedAt > existing.eventCreatedAt ||
+          (order.eventCreatedAt === existing.eventCreatedAt &&
+            (order.eventId || '') > (existing.eventId || ''))
+        ) {
           newestOrders.set(order.orderKey, order);
         }
       }
@@ -393,37 +551,21 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
         this.statsRepo.recordNodeCheck(nodePubkey, true);
       }
 
-      // Emit all reconciled orders (new pending ones or status changes)
       for (const order of newestOrders.values()) {
-        const prevTs = this.latestEventTs.get(order.orderKey);
-        if (prevTs === undefined || order.eventCreatedAt >= prevTs) {
-          this.latestEventTs.set(order.orderKey, order.eventCreatedAt);
-          this.emit('order', order);
-        }
+        if (this.shouldEmitOrder(order, true)) this.emit('order', order);
       }
 
-      // Any tracked pending order whose node WAS reachable on responding relays,
-      // yet is completely absent (NIP-40 deleted by relay), should be marked expired
-      const stillPending = this.orderRepo.getPendingOrders();
-      for (const row of stillPending) {
-        if (!newestOrders.has(row.order_key)) {
-          // Only mark missing if either the order's node responded with other events,
-          // or multiple relays answered EOSE cleanly and order is older than 10 minutes
-          const nodeActive = seenNodes.has(row.node_pubkey);
-          const ageMs = now - row.first_seen_at;
-          if (nodeActive || (respondedRelays.size >= 2 && ageMs > 10 * 60 * 1000)) {
-            log.info(`Order ${row.order_id} absent on responding relays during reconciliation`);
-            this.emit('orderMissing', row.order_key, 'removed from relays');
-          }
-        }
-      }
-
-      this.orderRepo.cleanupOldInactiveOrders();
-      this.statsRepo.pruneOld();
+      // Deliberately no absence-based deletion here. Selective relays may
+      // legitimately omit an order; storage retention handles stale rows.
       log.debug(`Reconciliation complete (${respondedRelays.size} relays, ${newestOrders.size} orders)`);
     } catch (err) {
       log.error('Reconciliation error', { error: err instanceof Error ? err.message : String(err) });
     } finally {
+      try {
+        this.runLocalCleanup();
+      } catch (err) {
+        log.warn('Local retention cleanup failed', { error: err instanceof Error ? err.message : String(err) });
+      }
       this.reconciling = false;
     }
   }

@@ -7,6 +7,7 @@ import makeWASocket, {
   fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
+  type ConnectionState,
   type WAMessageKey,
   type WASocket
 } from '@whiskeysockets/baileys';
@@ -14,7 +15,7 @@ import pino from 'pino';
 import QRCode from 'qrcode';
 import qrcodeTerminal from 'qrcode-terminal';
 import { ChannelType, RouteRule } from '../../config/schema.js';
-import { resolveDataDir } from '../../storage/db.js';
+import { resolveDataDir, securePrivateDirectory } from '../../storage/db.js';
 import { logger } from '../../utils/logger.js';
 import {
   ChannelConnectionState,
@@ -44,12 +45,16 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
   private accountInfo?: ChannelStatus['accountInfo'];
   private reconnectTimer: NodeJS.Timeout | null = null;
   private reconnectAttempts = 0;
-  private authDir: string;
+  private readonly authDir: string;
   private groupCache: WhatsAppGroupInfo[] = [];
+  private generation = 0;
+  private lifecycle: Promise<void> = Promise.resolve();
+  private readonly credentialWrites = new Set<Promise<void>>();
 
   constructor(authDir?: string) {
     super();
     this.authDir = authDir || process.env.WHATSAPP_AUTH_PATH || path.join(resolveDataDir(), 'whatsapp-auth');
+    securePrivateDirectory(this.authDir);
   }
 
   getStatus(): ChannelStatus {
@@ -77,84 +82,163 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
     this.emit('statusChanged', this.getStatus());
   }
 
-  async start(): Promise<void> {
+  start(): Promise<void> {
     if (this.enabled && (this.state === 'connected' || this.state === 'connecting' || this.state === 'qr_required')) {
-      return;
+      return this.lifecycle;
     }
     this.enabled = true;
     this.reconnectAttempts = 0;
-    await this.connect();
+    const generation = ++this.generation;
+    return this.enqueueLifecycle(() => this.connect(generation));
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
     this.enabled = false;
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-    if (this.sock) {
-      try {
-        this.sock.end(undefined);
-      } catch {
-        // ignore
-      }
-      this.sock = null;
-    }
+    const generation = ++this.generation;
+    this.clearReconnectTimer();
     this.accountInfo = undefined;
-    this.setState('disabled', 'Channel disabled');
-    log.info('WhatsApp channel stopped');
+
+    return this.enqueueLifecycle(async () => {
+      const sock = this.sock;
+      this.sock = null;
+      if (sock) {
+        try {
+          sock.end(undefined);
+        } catch {
+          // Ignore an already closed socket.
+        }
+      }
+      await Promise.allSettled(Array.from(this.credentialWrites));
+      if (this.generation === generation) {
+        this.setState('disabled', 'Channel disabled');
+        log.info('WhatsApp channel stopped');
+      }
+    });
   }
 
-  async logout(): Promise<void> {
-    if (this.sock) {
-      try {
-        await this.sock.logout();
-      } catch {
-        // ignore if already logged out
-      }
-      try {
-        this.sock.end(undefined);
-      } catch {
-        // ignore
-      }
+  logout(): Promise<void> {
+    const generation = ++this.generation;
+    this.clearReconnectTimer();
+    this.accountInfo = undefined;
+    this.groupCache = [];
+    this.qrDataUrl = null;
+
+    return this.enqueueLifecycle(async () => {
+      const sock = this.sock;
       this.sock = null;
-    }
+      if (sock) {
+        try {
+          await sock.logout();
+        } catch {
+          // Ignore if already logged out.
+        }
+        try {
+          sock.end(undefined);
+        } catch {
+          // Ignore an already closed socket.
+        }
+      }
+
+      // A creds.update which started before logout may still be writing. Wait
+      // for it before removal; all later obsolete writes are generation-gated.
+      await this.clearAuthState();
+      if (this.generation !== generation) return;
+
+      log.info('WhatsApp session cleared');
+      if (this.enabled) {
+        await this.connect(generation);
+      } else {
+        this.setState('disabled');
+      }
+    });
+  }
+
+  private enqueueLifecycle(operation: () => Promise<void>): Promise<void> {
+    const result = this.lifecycle.catch(() => undefined).then(operation);
+    this.lifecycle = result;
+    return result;
+  }
+
+  private isSocketCurrent(generation: number, sock: WASocket): boolean {
+    return this.enabled && this.generation === generation && this.sock === sock;
+  }
+
+  private async clearAuthState(): Promise<void> {
+    await Promise.allSettled(Array.from(this.credentialWrites));
     if (fs.existsSync(this.authDir)) {
       fs.rmSync(this.authDir, { recursive: true, force: true });
     }
-    this.accountInfo = undefined;
-    this.groupCache = [];
-    log.info('WhatsApp session cleared');
-    if (this.enabled) {
-      await this.connect();
-    } else {
-      this.setState('disabled');
-    }
   }
 
-  private async connect(): Promise<void> {
-    if (!this.enabled) return;
+  private trackCredentialWrite(
+    generation: number,
+    operation: () => Promise<void>,
+    sock?: WASocket | null
+  ): Promise<void> {
+    const isCurrent = () =>
+      this.enabled && this.generation === generation && (!sock || this.sock === sock);
+    if (!isCurrent()) return Promise.resolve();
 
-    fs.mkdirSync(this.authDir, { recursive: true });
+    const write = (async () => {
+      if (!isCurrent()) return;
+      await operation();
+      securePrivateDirectory(this.authDir);
+    })()
+      .catch((err) => {
+        if (this.generation === generation) {
+          log.warn('Failed to persist WhatsApp credentials', { error: String(err) });
+        }
+      })
+      .finally(() => this.credentialWrites.delete(write));
+    this.credentialWrites.add(write);
+    return write;
+  }
+
+  private async connect(generation: number): Promise<void> {
+    if (!this.enabled || this.generation !== generation) return;
+
+    securePrivateDirectory(this.authDir);
     this.setState('connecting', 'Connecting to WhatsApp...');
+    if (!this.enabled || this.generation !== generation) return;
 
     try {
+      // Never let a previous socket's writes race a fresh auth-state load.
+      await Promise.allSettled(Array.from(this.credentialWrites));
+      if (!this.enabled || this.generation !== generation) return;
       const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
+      if (!this.enabled || this.generation !== generation) return;
+
       let version: [number, number, number] | undefined;
       try {
         const fetched = await fetchLatestWaWebVersion();
+        if (!this.enabled || this.generation !== generation) return;
         version = fetched.version;
         log.debug(`Using WhatsApp Web version ${version.join('.')}`);
-      } catch {
-        log.warn('Could not fetch latest WhatsApp Web version, using Baileys default');
+      } catch (err) {
+        if (!this.enabled || this.generation !== generation) return;
+        log.warn('Could not fetch latest WhatsApp Web version, using Baileys default', {
+          error: err instanceof Error ? err.message : String(err)
+        });
       }
 
       const baileysLogger = pino({ level: 'silent' });
+      let socketForAuth: WASocket | null = null;
+      const guardedKeys: typeof state.keys = {
+        get: state.keys.get.bind(state.keys),
+        set: (data) =>
+          this.trackCredentialWrite(
+            generation,
+            async () => {
+              await state.keys.set(data);
+            },
+            socketForAuth
+          )
+      };
       const sock = makeWASocket({
         ...(version ? { version } : {}),
         auth: {
           creds: state.creds,
-          keys: makeCacheableSignalKeyStore(state.keys, baileysLogger as never)
+          keys: makeCacheableSignalKeyStore(guardedKeys, baileysLogger as never)
         },
         logger: baileysLogger as never,
         browser: Browsers.macOS('Chrome'),
@@ -163,116 +247,153 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
         connectTimeoutMs: 60000,
         defaultQueryTimeoutMs: 60000
       });
+      socketForAuth = sock;
 
+      if (!this.enabled || this.generation !== generation) {
+        sock.end(undefined);
+        return;
+      }
       this.sock = sock;
 
-      sock.ev.on('creds.update', saveCreds);
+      sock.ev.on('creds.update', () => {
+        void this.trackCredentialWrite(generation, saveCreds, sock);
+      });
 
-      sock.ev.on('connection.update', async (update) => {
-        const { connection, lastDisconnect, qr } = update;
-
-        if (qr) {
-          log.info('WhatsApp QR code received — scan via Web UI or terminal');
-          qrcodeTerminal.generate(qr, { small: true });
-          try {
-            this.qrDataUrl = await QRCode.toDataURL(qr, {
-              width: 300,
-              margin: 2,
-              color: { dark: '#12161F', light: '#FFFFFF' }
-            });
-          } catch (err) {
-            log.error('Failed to render QR data URL', { error: String(err) });
+      sock.ev.on('connection.update', (update) => {
+        this.handleConnectionUpdate(generation, sock, update).catch((err) => {
+          if (this.generation === generation) {
+            log.warn('WhatsApp connection update failed', { error: String(err) });
           }
-          this.setState('qr_required', 'Scan QR code with WhatsApp Linked Devices');
-          this.emit('qr', this.qrDataUrl);
-        }
-
-        if (connection === 'open') {
-          this.reconnectAttempts = 0;
-          const user = sock.user;
-          this.accountInfo = user
-            ? {
-                id: user.id?.split(':')[0],
-                name: user.name
-              }
-            : undefined;
-          log.info('WhatsApp connected via Baileys', { account: this.accountInfo?.id });
-          this.setState('connected', 'Connected');
-          // Pre-warm groups cache in background
-          this.listGroups().catch(() => undefined);
-        }
-
-        if (connection === 'close') {
-          this.sock = null;
-          const errObj = lastDisconnect?.error as {
-            output?: { statusCode?: number; payload?: { message?: string } };
-            message?: string;
-          };
-          const statusCode = errObj?.output?.statusCode;
-          const reasonMsg = errObj?.output?.payload?.message || errObj?.message || '';
-          const loggedOut = statusCode === DisconnectReason.loggedOut;
-          const restartRequired = statusCode === DisconnectReason.restartRequired;
-
-          if (!this.enabled) {
-            this.setState('disabled');
-            return;
-          }
-
-          if (loggedOut) {
-            log.warn('WhatsApp logged out by phone — clearing auth and generating new QR');
-            fs.rmSync(this.authDir, { recursive: true, force: true });
-            this.accountInfo = undefined;
-            this.scheduleReconnect(1500);
-          } else if (restartRequired) {
-            // Normal post-QR-pairing handshake: WhatsApp requires an immediate socket restart
-            log.info('WhatsApp pairing completed — restarting socket to finish login...');
-            this.setState('connecting', 'Finishing pairing handshake...');
-            this.reconnectAttempts = 0;
-            this.scheduleReconnect(250);
-          } else {
-            const delayMs = Math.min(3000 * Math.pow(1.5, this.reconnectAttempts++), 60000);
-            log.warn(
-              `WhatsApp disconnected (code ${statusCode ?? 'unknown'}${reasonMsg ? `: ${reasonMsg}` : ''}), reconnecting in ${Math.round(delayMs / 1000)}s`
-            );
-            this.setState('disconnected', `Reconnecting (code ${statusCode ?? 'unknown'})...`);
-            this.scheduleReconnect(delayMs);
-          }
-        }
+        });
       });
     } catch (err) {
+      if (!this.enabled || this.generation !== generation) return;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('WhatsApp connection initialization failed', { error: msg });
       this.setState('error', msg);
-      if (this.enabled) {
-        this.scheduleReconnect(10000);
-      }
+      this.scheduleReconnect(10000, generation);
     }
   }
 
-  private scheduleReconnect(delayMs: number): void {
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+  private async handleConnectionUpdate(
+    generation: number,
+    sock: WASocket,
+    update: Partial<ConnectionState>
+  ): Promise<void> {
+    if (!this.isSocketCurrent(generation, sock)) return;
+    const { connection, lastDisconnect, qr } = update;
+
+    if (qr) {
+      const terminal = process.env.WHATSAPP_QR_TERMINAL === 'true';
+      log.info(terminal ? 'WhatsApp QR code received — scan via Web UI or terminal' : 'WhatsApp QR code received — scan via Web UI');
+      if (terminal) {
+        qrcodeTerminal.generate(qr, { small: true });
+      }
+      try {
+        const dataUrl = await QRCode.toDataURL(qr, {
+          width: 300,
+          margin: 2,
+          color: { dark: '#12161F', light: '#FFFFFF' }
+        });
+        if (!this.isSocketCurrent(generation, sock)) return;
+        this.qrDataUrl = dataUrl;
+      } catch (err) {
+        if (!this.isSocketCurrent(generation, sock)) return;
+        log.error('Failed to render QR data URL', { error: String(err) });
+      }
+      this.setState('qr_required', 'Scan QR code with WhatsApp Linked Devices');
+      this.emit('qr', this.qrDataUrl);
+    }
+
+    if (!this.isSocketCurrent(generation, sock)) return;
+    if (connection === 'open') {
+      this.reconnectAttempts = 0;
+      const user = sock.user;
+      this.accountInfo = user
+        ? {
+            id: user.id?.split(':')[0],
+            name: user.name
+          }
+        : undefined;
+      log.info('WhatsApp connected via Baileys');
+      this.setState('connected', 'Connected');
+      if (this.isSocketCurrent(generation, sock)) {
+        this.listGroups().catch(() => undefined);
+      }
+    }
+
+    if (connection !== 'close' || !this.isSocketCurrent(generation, sock)) return;
+    this.sock = null;
+    const errObj = lastDisconnect?.error as {
+      output?: { statusCode?: number; payload?: { message?: string } };
+      message?: string;
+    };
+    const statusCode = errObj?.output?.statusCode;
+    const reasonMsg = errObj?.output?.payload?.message || errObj?.message || '';
+    const loggedOut = statusCode === DisconnectReason.loggedOut;
+    const restartRequired = statusCode === DisconnectReason.restartRequired;
+
+    if (loggedOut) {
+      log.warn('WhatsApp logged out by phone — clearing auth and generating new QR');
+      this.accountInfo = undefined;
+      this.scheduleReconnect(1500, generation, true);
+    } else if (restartRequired) {
+      // Normal post-QR-pairing handshake: WhatsApp requires an immediate socket restart.
+      log.info('WhatsApp pairing completed — restarting socket to finish login...');
+      this.setState('connecting', 'Finishing pairing handshake...');
+      this.reconnectAttempts = 0;
+      this.scheduleReconnect(250, generation);
+    } else {
+      const delayMs = Math.min(3000 * Math.pow(1.5, this.reconnectAttempts++), 60000);
+      log.warn(
+        `WhatsApp disconnected (code ${statusCode ?? 'unknown'}${reasonMsg ? `: ${reasonMsg}` : ''}), reconnecting in ${Math.round(delayMs / 1000)}s`
+      );
+      this.setState('disconnected', `Reconnecting (code ${statusCode ?? 'unknown'})...`);
+      this.scheduleReconnect(delayMs, generation);
+    }
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private scheduleReconnect(delayMs: number, generation: number, clearAuth = false): void {
+    if (!this.enabled || this.generation !== generation) return;
+    this.clearReconnectTimer();
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (this.enabled) {
-        this.connect().catch((err) => log.error('Reconnect attempt failed', { error: String(err) }));
-      }
+      if (!this.enabled || this.generation !== generation) return;
+      this.enqueueLifecycle(async () => {
+        if (!this.enabled || this.generation !== generation) return;
+        if (clearAuth) {
+          await this.clearAuthState();
+          this.accountInfo = undefined;
+          if (!this.enabled || this.generation !== generation) return;
+        }
+        await this.connect(generation);
+      }).catch((err) => log.error('Reconnect attempt failed', { error: String(err) }));
     }, delayMs);
   }
 
   async listGroups(forceRefresh = false): Promise<WhatsAppGroupInfo[]> {
-    if (!this.isReady() || !this.sock) {
+    const sock = this.sock;
+    if (!this.isReady() || !sock) {
       return this.groupCache;
     }
     if (!forceRefresh && this.groupCache.length > 0) {
       return this.groupCache;
     }
     try {
-      const groups = await this.sock.groupFetchAllParticipating();
+      const groups = await sock.groupFetchAllParticipating();
+      if (this.sock !== sock || !this.isReady()) return this.groupCache;
       this.groupCache = Object.values(groups)
-        .map((g) => ({
-          jid: g.id,
-          name: g.subject || g.id,
-          participantsCount: g.participants?.length || 0
+        .map((group) => ({
+          jid: group.id,
+          name: group.subject || group.id,
+          participantsCount: group.participants?.length || 0
         }))
         .sort((a, b) => a.name.localeCompare(b.name));
       return this.groupCache;
@@ -299,16 +420,15 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
       return `${cc}${num}@s.whatsapp.net`;
     }
 
-    // Group target
     if (target.groupJid && target.groupJid.endsWith('@g.us')) {
       return target.groupJid;
     }
 
     if (target.groupName) {
       const groups = await this.listGroups(true);
-      const exact = groups.find((g) => g.name === target.groupName);
+      const exact = groups.find((group) => group.name === target.groupName);
       if (exact) return exact.jid;
-      const insensitive = groups.find((g) => g.name.toLowerCase() === target.groupName!.toLowerCase());
+      const insensitive = groups.find((group) => group.name.toLowerCase() === target.groupName!.toLowerCase());
       if (insensitive) return insensitive.jid;
       throw new Error(`WhatsApp group "${target.groupName}" not found`);
     }
@@ -317,14 +437,30 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
   }
 
   async send(route: RouteRule, payload: ChannelMessagePayload): Promise<SentMessageReceipt> {
-    if (!this.isReady() || !this.sock) {
+    const sock = this.sock;
+    const generation = this.generation;
+    if (!this.isReady() || !sock) {
       throw new Error('WhatsApp channel is not connected');
     }
 
     const jid = await this.resolveTargetJid(route);
-    const sent = await this.sock.sendMessage(jid, { text: payload.text });
+    if (!this.isReady() || this.sock !== sock) {
+      throw new Error('WhatsApp connection changed before sending');
+    }
+    const sent = await sock.sendMessage(jid, { text: payload.text });
     if (!sent || !sent.key || !sent.key.id) {
       throw new Error('WhatsApp send returned without a message key');
+    }
+    if (!this.isSocketCurrent(generation, sock)) {
+      // The old session produced this message, so only that socket can make a
+      // reliable best-effort deletion. Never return it as a current receipt.
+      try {
+        await sock.sendMessage(jid, { delete: sent.key });
+      } catch {
+        // The old session may already be logged out; the error below prevents persistence.
+      }
+      log.warn('Discarded a late WhatsApp send from an obsolete session');
+      throw new Error('WhatsApp connection changed after sending');
     }
 
     return {
@@ -334,40 +470,39 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
   }
 
   async deleteMessage(targetKey: string, messageRef: string): Promise<boolean> {
-    if (!this.isReady() || !this.sock) {
-      return false;
-    }
+    const sock = this.sock;
+    if (!this.isReady() || !sock) return false;
     try {
       const key = JSON.parse(messageRef) as WAMessageKey;
-      await this.sock.sendMessage(targetKey, { delete: key });
-      log.info(`Deleted WhatsApp message ${key.id} in ${targetKey}`);
+      await sock.sendMessage(targetKey, { delete: key });
+      log.info('Deleted WhatsApp message');
       return true;
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       log.warn('Failed to delete WhatsApp message', {
-        targetKey,
-        error: err instanceof Error ? err.message : String(err)
+        error: msg.split(targetKey).join('[target]')
       });
       return false;
     }
   }
 
   async pinMessage(targetKey: string, messageRef: string, durationSeconds = 86400): Promise<boolean> {
-    if (!this.isReady() || !this.sock) {
-      return false;
-    }
+    const sock = this.sock;
+    if (!this.isReady() || !sock) return false;
     try {
       const key = JSON.parse(messageRef) as WAMessageKey;
-      // Baileys supports pin-in-chat message protocol (type 1 = pin, time in seconds: 86400 = 24h)
-      await this.sock.sendMessage(targetKey, {
+      // Baileys supports pin-in-chat message protocol (type 1 = pin, time in seconds).
+      await sock.sendMessage(targetKey, {
         pin: key,
         type: 1,
         time: durationSeconds
       } as never);
-      log.info(`Pinned WhatsApp message ${key.id} in ${targetKey}`);
+      log.info('Pinned WhatsApp message');
       return true;
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       log.debug('WhatsApp pin not supported or lacked permissions', {
-        error: err instanceof Error ? err.message : String(err)
+        error: msg.split(targetKey).join('[target]')
       });
       return false;
     }

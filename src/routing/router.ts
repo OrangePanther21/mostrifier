@@ -8,6 +8,15 @@ export function matchRoutesForOrder(order: MostroOrder, config: AppConfig): Rout
   return config.routes.filter((route) => {
     if (!route.enabled) return false;
 
+    // Revalidate the current global trust boundary for queued/async work too.
+    // An empty selected-node list deliberately matches nothing.
+    if (
+      config.nodeMonitorMode === 'selected' &&
+      !config.selectedNodes.includes(order.nodePubkey.toLowerCase())
+    ) {
+      return false;
+    }
+
     // Channel must be enabled globally
     if (route.channel === 'whatsapp' && !config.channels.whatsapp.enabled) return false;
     if (route.channel === 'telegram' && !config.channels.telegram.enabled) return false;

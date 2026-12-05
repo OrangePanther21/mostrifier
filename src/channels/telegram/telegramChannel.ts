@@ -23,9 +23,12 @@ export class TelegramChannel extends EventEmitter implements NotificationChannel
   private detail?: string;
   private accountInfo?: ChannelStatus['accountInfo'];
 
-  configure(enabled: boolean, botToken: string): void {
+  configure(enabled: boolean, botToken: string): { changed: boolean } {
+    const normalizedToken = botToken.trim();
+    const changed = this.enabled !== enabled || this.botToken !== normalizedToken;
     this.enabled = enabled;
-    this.botToken = botToken.trim();
+    this.botToken = normalizedToken;
+    return { changed };
   }
 
   getStatus(): ChannelStatus {
@@ -125,16 +128,16 @@ export class TelegramChannel extends EventEmitter implements NotificationChannel
 
     try {
       await this.bot.api.deleteMessage(targetKey, msgId);
-      log.info(`Deleted Telegram message ${msgId} in ${targetKey}`);
+      log.info(`Deleted Telegram message ${msgId}`);
       return true;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = (err instanceof Error ? err.message : String(err)).split(targetKey).join('[target]');
       // Treat already-deleted messages as successfully removed
       if (msg.includes('message to delete not found') || msg.includes("message can't be deleted")) {
-        log.info(`Telegram message ${msgId} already gone in ${targetKey}`);
+        log.info(`Telegram message ${msgId} already gone`);
         return true;
       }
-      log.warn('Failed to delete Telegram message', { targetKey, msgId, error: msg });
+      log.warn('Failed to delete Telegram message', { msgId, error: msg });
       return false;
     }
   }
@@ -146,11 +149,12 @@ export class TelegramChannel extends EventEmitter implements NotificationChannel
 
     try {
       await this.bot.api.pinChatMessage(targetKey, msgId, { disable_notification: true });
-      log.info(`Pinned Telegram message ${msgId} in ${targetKey}`);
+      log.info(`Pinned Telegram message ${msgId}`);
       return true;
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       log.debug('Telegram pin failed (missing admin rights or unsupported)', {
-        error: err instanceof Error ? err.message : String(err)
+        error: msg.split(targetKey).join('[target]')
       });
       return false;
     }

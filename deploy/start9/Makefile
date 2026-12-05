@@ -14,14 +14,14 @@ verify: $(PKG_ID).s9pk
 clean:
 	rm -rf docker-images $(PKG_ID).s9pk scripts/embassy.js
 
-docker-images/aarch64.tar: ../../Dockerfile docker_entrypoint.sh check-web.sh
+docker-images/aarch64.tar: Dockerfile.start9 docker_entrypoint.sh check-web.sh
 	mkdir -p docker-images
 	docker buildx build --tag start9/$(PKG_ID)/main:$(PKG_VERSION) \
 		--platform=linux/arm64 \
 		--file Dockerfile.start9 \
 		--output type=docker,dest=docker-images/aarch64.tar ../..
 
-docker-images/x86_64.tar: ../../Dockerfile docker_entrypoint.sh check-web.sh
+docker-images/x86_64.tar: Dockerfile.start9 docker_entrypoint.sh check-web.sh
 	mkdir -p docker-images
 	docker buildx build --tag start9/$(PKG_ID)/main:$(PKG_VERSION) \
 		--platform=linux/amd64 \

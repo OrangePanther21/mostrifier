@@ -5,6 +5,33 @@ import { logger } from '../utils/logger.js';
 
 const log = logger.child('db');
 
+// All state created by the application is private by default, including files
+// created by dependencies which do not specify restrictive modes themselves.
+process.umask(0o077);
+
+export function securePrivateDirectory(directoryPath: string): void {
+  fs.mkdirSync(directoryPath, { recursive: true, mode: 0o700 });
+  fs.chmodSync(directoryPath, 0o700);
+
+  for (const entry of fs.readdirSync(directoryPath, { withFileTypes: true })) {
+    const entryPath = path.join(directoryPath, entry.name);
+    if (entry.isDirectory()) {
+      securePrivateDirectory(entryPath);
+    } else if (entry.isFile()) {
+      fs.chmodSync(entryPath, 0o600);
+    }
+  }
+}
+
+export function secureDatabaseFiles(dbPath: string): void {
+  if (dbPath === ':memory:') return;
+  for (const filePath of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`]) {
+    if (fs.existsSync(filePath)) {
+      fs.chmodSync(filePath, 0o600);
+    }
+  }
+}
+
 export function resolveDataDir(): string {
   if (process.env.DATA_DIR) {
     return path.resolve(process.env.DATA_DIR);
@@ -117,6 +144,41 @@ const MIGRATIONS: Migration[] = [
         );
       `);
     }
+  },
+  {
+    version: 2,
+    name: 'security_event_identity_and_retention',
+    up: (db) => {
+      const orderColumns = new Set(
+        (db.pragma('table_info(tracked_orders)') as Array<{ name: string }>).map((column) => column.name)
+      );
+      if (!orderColumns.has('event_id')) {
+        db.exec("ALTER TABLE tracked_orders ADD COLUMN event_id TEXT NOT NULL DEFAULT ''");
+      }
+      if (!orderColumns.has('expiration')) {
+        db.exec('ALTER TABLE tracked_orders ADD COLUMN expiration INTEGER');
+      }
+
+      const nodeColumns = new Set(
+        (db.pragma('table_info(mostro_nodes)') as Array<{ name: string }>).map((column) => column.name)
+      );
+      for (const source of ['info', 'profile', 'health', 'relays']) {
+        if (!nodeColumns.has(`${source}_event_at`)) {
+          db.exec(`ALTER TABLE mostro_nodes ADD COLUMN ${source}_event_at INTEGER NOT NULL DEFAULT 0`);
+        }
+        if (!nodeColumns.has(`${source}_event_id`)) {
+          db.exec(`ALTER TABLE mostro_nodes ADD COLUMN ${source}_event_id TEXT NOT NULL DEFAULT ''`);
+        }
+      }
+      db.exec(`
+        UPDATE mostro_nodes SET health_event_at = COALESCE(health_updated_at, 0)
+        WHERE health_event_at = 0;
+        CREATE INDEX IF NOT EXISTS idx_tracked_orders_retention
+          ON tracked_orders(status, updated_at);
+        CREATE INDEX IF NOT EXISTS idx_mostro_nodes_last_seen
+          ON mostro_nodes(last_seen_at);
+      `);
+    }
   }
 ];
 
@@ -129,14 +191,17 @@ export class AppDatabase {
       this.dbPath = ':memory:';
     } else {
       const dataDir = dbPath ? path.dirname(dbPath) : resolveDataDir();
-      fs.mkdirSync(dataDir, { recursive: true });
+      fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      fs.chmodSync(dataDir, 0o700);
       this.dbPath = dbPath || path.join(dataDir, 'mostrifier.db');
+      secureDatabaseFiles(this.dbPath);
     }
 
     this.db = new Database(this.dbPath);
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('foreign_keys = ON');
     this.migrate();
+    secureDatabaseFiles(this.dbPath);
     log.info(`SQLite database ready at ${this.dbPath} (schema v${this.getSchemaVersion()})`);
   }
 
@@ -160,6 +225,8 @@ export class AppDatabase {
   }
 
   close(): void {
+    secureDatabaseFiles(this.dbPath);
     this.db.close();
+    secureDatabaseFiles(this.dbPath);
   }
 }

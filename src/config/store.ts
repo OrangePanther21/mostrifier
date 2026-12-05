@@ -34,6 +34,18 @@ export function pubkeyToNpub(hexPubkey: string): string {
   }
 }
 
+function normalizeNodeList(nodes: string[]): string[] {
+  return Array.from(
+    new Set(
+      nodes.map((node) => {
+        const normalized = normalizePubkey(node);
+        if (!normalized) throw new Error('Invalid Mostro node pubkey or npub');
+        return normalized;
+      })
+    )
+  );
+}
+
 export class ConfigStore extends EventEmitter {
   private config: AppConfig;
   private isFirstRun = false;
@@ -49,9 +61,7 @@ export class ConfigStore extends EventEmitter {
       : undefined;
 
     const nodesEnv = process.env.MOSTRO_NODES
-      ? process.env.MOSTRO_NODES.split(',')
-          .map((s) => normalizePubkey(s))
-          .filter((s): s is string => Boolean(s))
+      ? normalizeNodeList(process.env.MOSTRO_NODES.split(',').map((s) => s.trim()).filter(Boolean))
       : [];
 
     const reconcileMinutes = process.env.RECONCILE_INTERVAL_MINUTES
@@ -68,7 +78,7 @@ export class ConfigStore extends EventEmitter {
         process.env.ORDER_LINK_TEMPLATE || 'https://mostro.network/app/#/order_link?link={mostroLink}',
       relays: relaysEnv && relaysEnv.length > 0 ? relaysEnv : undefined,
       allowLocalRelays: process.env.ALLOW_LOCAL_RELAYS === 'true',
-      nodeMonitorMode: nodesEnv.length > 0 ? 'selected' : 'all',
+      nodeMonitorMode: 'selected',
       selectedNodes: nodesEnv,
       channels: {
         whatsapp: { enabled: whatsappEnabled },
@@ -139,22 +149,14 @@ export class ConfigStore extends EventEmitter {
 
     // Normalize any npubs passed into selectedNodes or route.nodes
     if (merged.selectedNodes) {
-      merged.selectedNodes = Array.from(
-        new Set(
-          merged.selectedNodes
-            .map((n) => normalizePubkey(n))
-            .filter((n): n is string => Boolean(n))
-        )
-      );
+      merged.selectedNodes = normalizeNodeList(merged.selectedNodes);
     }
 
     if (merged.routes) {
       merged.routes = merged.routes.map((route) => ({
         ...route,
         currencies: Array.from(new Set(route.currencies.map((c) => c.trim().toUpperCase()).filter(Boolean))),
-        nodes: Array.from(
-          new Set(route.nodes.map((n) => normalizePubkey(n)).filter((n): n is string => Boolean(n)))
-        )
+        nodes: normalizeNodeList(route.nodes)
       }));
     }
 

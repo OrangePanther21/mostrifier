@@ -9,11 +9,28 @@ services:
   web:
     image: ghcr.io/orangepanther21/mostrifier:1.0.0
     restart: unless-stopped
+    user: "node"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     volumes:
       - ${APP_DATA_DIR}/data:/data
     environment:
       WEB_HOST: 0.0.0.0
       WEB_PORT: 12598
+      WEB_AUTH_TOKEN: "${APP_PASSWORD:?Umbrel must provide the deterministic app password}"
+      WEB_ALLOWED_HOSTS: "${APP_MOSTRIFIER_WEB_ALLOWED_HOSTS:?Set APP_MOSTRIFIER_WEB_ALLOWED_HOSTS to the exact allowed Host values}"
       DATA_DIR: /data
       LOG_LEVEL: info
       NOSTR_RELAYS: wss://relay.mostro.network,wss://nos.lol,wss://relay.damus.io

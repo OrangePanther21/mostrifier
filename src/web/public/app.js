@@ -135,6 +135,11 @@ function renderStatus() {
   $('nav-orders-count').textContent = st.counts.pendingOrders;
   $('nav-nodes-count').textContent = st.counts.discoveredNodes;
   $('nav-routes-count').textContent = st.counts.activeRoutes;
+  const retryDeletionsBtn = $('retry-deletions-btn');
+  retryDeletionsBtn.disabled = !st.counts.failedDeletions;
+  retryDeletionsBtn.textContent = st.counts.failedDeletions
+    ? `Retry Failed Deletions (${st.counts.failedDeletions})`
+    : 'Retry Failed Deletions';
 
   const connectedChannels = st.channels.filter((c) => c.state === 'connected').length;
   $('nav-channels-count').textContent = `${connectedChannels}/${st.channels.length}`;
@@ -217,7 +222,7 @@ function renderConfig() {
   $('wa-enabled').checked = Boolean(cfg.channels.whatsapp.enabled);
   $('tg-enabled').checked = Boolean(cfg.channels.telegram.enabled);
   $('tg-token-hint').textContent = cfg.channels.telegram.hasBotToken
-    ? `Saved token: ${cfg.channels.telegram.botTokenMasked} (leave empty to keep)`
+    ? 'A bot token is saved. Leave the field empty to keep it.'
     : 'Create a bot with @BotFather and paste its token here.';
 
   $('node-monitor-mode').value = cfg.nodeMonitorMode || 'all';
@@ -803,6 +808,16 @@ function bindEvents() {
     if (!confirm('Reset all 24h order and node health statistics?')) return;
     try {
       const res = await api('/api/maintenance/reset-stats', { method: 'POST' });
+      toast(res.message);
+      await loadStatus();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  $('retry-deletions-btn').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/maintenance/retry-deletions', { method: 'POST' });
       toast(res.message);
       await loadStatus();
     } catch (err) {

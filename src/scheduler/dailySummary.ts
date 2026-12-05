@@ -12,6 +12,8 @@ const log = logger.child('daily-summary');
 export class DailySummaryScheduler {
   private timer: NodeJS.Timeout | null = null;
   private nextRunTime: number | null = null;
+  private running = false;
+  private inFlight = new Set<Promise<unknown>>();
 
   constructor(
     private readonly configStore: ConfigStore,
@@ -22,10 +24,19 @@ export class DailySummaryScheduler {
   ) {}
 
   start(): void {
-    this.stop();
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.nextRunTime = null;
     const cfg = this.configStore.get().dailySummary;
+    this.running = cfg.enabled;
     if (!cfg.enabled) {
       log.debug('Daily summary disabled');
+      return;
+    }
+    if (this.inFlight.size > 0) {
+      log.debug('Daily summary rescheduling deferred until the active run completes');
       return;
     }
 
@@ -33,13 +44,18 @@ export class DailySummaryScheduler {
     this.nextRunTime = Date.now() + delayMs;
     log.info(`Daily summary scheduled for ${new Date(this.nextRunTime).toISOString()} (${cfg.timezone})`);
 
-    this.timer = setTimeout(async () => {
-      await this.sendSummaryToAllRoutes();
-      this.start();
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.sendSummaryToAllRoutes()
+        .catch((err) => log.error('Scheduled daily summary failed', { error: String(err) }))
+        .finally(() => {
+          if (this.running) this.start();
+        });
     }, delayMs);
   }
 
   stop(): void {
+    this.running = false;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
@@ -47,11 +63,32 @@ export class DailySummaryScheduler {
     this.nextRunTime = null;
   }
 
+  async drain(timeoutMs = 5000): Promise<boolean> {
+    if (this.inFlight.size === 0) return true;
+    let timeout: NodeJS.Timeout | undefined;
+    const expired = new Promise<false>((resolve) => {
+      timeout = setTimeout(() => resolve(false), timeoutMs);
+    });
+    const completed = Promise.allSettled(Array.from(this.inFlight)).then(() => true as const);
+    const result = await Promise.race([completed, expired]);
+    if (timeout) clearTimeout(timeout);
+    return result;
+  }
+
   getNextRunTime(): number | null {
     return this.nextRunTime;
   }
 
-  async sendSummaryToAllRoutes(targetRouteId?: string): Promise<{ sent: number; errors: string[] }> {
+  sendSummaryToAllRoutes(targetRouteId?: string): Promise<{ sent: number; errors: string[] }> {
+    const run = this.executeSendSummaryToAllRoutes(targetRouteId);
+    this.inFlight.add(run);
+    run.finally(() => {
+      this.inFlight.delete(run);
+    });
+    return run;
+  }
+
+  private async executeSendSummaryToAllRoutes(targetRouteId?: string): Promise<{ sent: number; errors: string[] }> {
     const cfg = this.configStore.get();
     const routes = cfg.routes.filter((r) => {
       if (!r.enabled) return false;
@@ -136,7 +173,7 @@ export class DailySummaryScheduler {
 
 export function resolveAllowedNodes(cfg: AppConfig, route?: RouteRule): string[] | undefined {
   const globalNodes =
-    cfg.nodeMonitorMode === 'selected' && cfg.selectedNodes.length > 0
+    cfg.nodeMonitorMode === 'selected'
       ? cfg.selectedNodes.map((n) => n.toLowerCase())
       : undefined;
 
@@ -145,8 +182,7 @@ export function resolveAllowedNodes(cfg: AppConfig, route?: RouteRule): string[]
 
   if (globalNodes && routeNodes) {
     const globalSet = new Set(globalNodes);
-    const intersection = routeNodes.filter((n) => globalSet.has(n));
-    return intersection.length > 0 ? intersection : routeNodes;
+    return routeNodes.filter((n) => globalSet.has(n));
   }
   return routeNodes ?? globalNodes;
 }

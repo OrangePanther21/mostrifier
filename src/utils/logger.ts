@@ -10,6 +10,49 @@ export interface LogEntry {
 }
 
 const MAX_LOG_BUFFER = 250;
+const REDACTED = '[REDACTED]';
+const SENSITIVE_KEY =
+  /(?:token|secret|password|nsec|private[_-]?key|authorization|target[_-]?key|chat[_-]?id|phone(?:number)?|jid)/i;
+
+function redactSecrets(text: string): string {
+  return text
+    .replace(/\b(?:wss?|https?):\/\/[^\s<>"']+/gi, (raw) => {
+      try {
+        const url = new URL(raw);
+        url.username = '';
+        url.password = '';
+        url.search = '';
+        url.hash = '';
+        return url.toString();
+      } catch {
+        return raw;
+      }
+    })
+    .replace(/\b\d{3,}:[A-Za-z0-9_-]{3,}/g, REDACTED)
+    .replace(/\bnsec1[a-z0-9]{8,}\b/gi, REDACTED);
+}
+
+function redactValue(value: unknown, seen = new WeakSet<object>(), depth = 0): unknown {
+  if (typeof value === 'string') return redactSecrets(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (value instanceof Error) return redactSecrets(value.stack || value.message);
+  if (value instanceof Date) return value.toISOString();
+  if (depth >= 8) return '[Truncated]';
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
+
+  if (Array.isArray(value)) {
+    return value.map((item) => redactValue(item, seen, depth + 1));
+  }
+
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, nested] of Object.entries(value)) {
+    sanitized[key] = SENSITIVE_KEY.test(key)
+      ? REDACTED
+      : redactValue(nested, seen, depth + 1);
+  }
+  return sanitized;
+}
 
 class AppLogger extends EventEmitter {
   private pinoLogger: pino.Logger;
@@ -38,12 +81,17 @@ class AppLogger extends EventEmitter {
     message: string,
     meta?: Record<string, unknown>
   ): void {
+    // Filter before buffering or emitting to SSE subscribers, not just in pino.
+    if (!this.pinoLogger.isLevelEnabled(level)) return;
+
+    const safeMessage = redactSecrets(message);
+    const safeMeta = meta ? (redactValue(meta) as Record<string, unknown>) : undefined;
     const entry: LogEntry = {
       timestamp: new Date().toISOString(),
       level,
       scope,
-      message,
-      ...(meta && Object.keys(meta).length > 0 ? { meta } : {})
+      message: safeMessage,
+      ...(safeMeta && Object.keys(safeMeta).length > 0 ? { meta: safeMeta } : {})
     };
     this.buffer.push(entry);
     if (this.buffer.length > MAX_LOG_BUFFER) {
@@ -51,10 +99,10 @@ class AppLogger extends EventEmitter {
     }
     this.emit('log', entry);
 
-    if (meta && Object.keys(meta).length > 0) {
-      this.pinoLogger[level]({ scope, ...meta }, message);
+    if (safeMeta && Object.keys(safeMeta).length > 0) {
+      this.pinoLogger[level]({ scope, ...safeMeta }, safeMessage);
     } else {
-      this.pinoLogger[level]({ scope }, message);
+      this.pinoLogger[level]({ scope }, safeMessage);
     }
   }
 

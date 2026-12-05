@@ -9,34 +9,48 @@ export type Language = z.infer<typeof LanguageSchema>;
 export const OrderSideFilterSchema = z.enum(['all', 'buy', 'sell']);
 export type OrderSideFilter = z.infer<typeof OrderSideFilterSchema>;
 
+export const CurrencyCodeSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-Z0-9]{2,16}$/, 'Invalid currency code');
+
+const OrderLinkTemplateSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine((value) => value === '' || /^https?:\/\//i.test(value), {
+    message: 'Order link templates must use HTTP(S) or be empty'
+  });
+
 export const WhatsAppTargetSchema = z.object({
   kind: z.enum(['group', 'contact']),
-  groupJid: z.string().optional(),
-  groupName: z.string().optional(),
-  countryCode: z.string().optional(),
-  phoneNumber: z.string().optional()
+  groupJid: z.string().max(320).optional(),
+  groupName: z.string().max(200).optional(),
+  countryCode: z.string().max(8).optional(),
+  phoneNumber: z.string().max(32).optional()
 });
 
 export const TelegramTargetSchema = z.object({
-  chatId: z.string().min(1)
+  chatId: z.string().trim().min(1).max(128)
 });
 
 export const RouteRuleSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().min(1),
+  id: z.string().trim().min(1).max(128),
+  name: z.string().trim().min(1).max(200),
   enabled: z.boolean().default(true),
   channel: ChannelTypeSchema,
   whatsappTarget: WhatsAppTargetSchema.optional(),
   telegramTarget: TelegramTargetSchema.optional(),
   /** Empty array = all currencies */
-  currencies: z.array(z.string().min(1)).default([]),
+  currencies: z.array(CurrencyCodeSchema).max(50).default([]),
   /** Empty array = all monitored nodes (values are hex pubkeys or npubs) */
-  nodes: z.array(z.string().min(1)).default([]),
+  nodes: z.array(z.string().trim().min(1).max(128)).max(100).default([]),
   side: OrderSideFilterSchema.default('all'),
   language: LanguageSchema.default('EN'),
   deleteInactive: z.boolean().default(true),
   dailySummary: z.boolean().default(true),
-  orderLinkTemplate: z.string().optional()
+  orderLinkTemplate: OrderLinkTemplateSchema.optional()
 });
 export type RouteRule = z.infer<typeof RouteRuleSchema>;
 
@@ -56,12 +70,19 @@ export type ClosingMode = z.infer<typeof ClosingModeSchema>;
 export const DailySummaryConfigSchema = z.object({
   enabled: z.boolean().default(false),
   time: z.string().regex(/^\d{2}:\d{2}$/, 'Must be HH:MM').default('09:00'),
-  timezone: z.string().default('UTC'),
+  timezone: z.string().max(100).default('UTC'),
   maxCurrencies: z.number().int().min(1).max(10).default(3),
-  sections: DailySummarySectionsSchema.default({}),
+  sections: DailySummarySectionsSchema.default({
+    btcPrice: true,
+    priceMovement: true,
+    offerStats: true,
+    offerCount: true,
+    premiumAnalysis: true,
+    nodeHealth: true
+  }),
   closingMode: ClosingModeSchema.default('none'),
-  closingMessage: z.string().default(''),
-  randomMessages: z.array(z.string()).default([])
+  closingMessage: z.string().max(2000).default(''),
+  randomMessages: z.array(z.string().max(1000)).max(50).default([])
 });
 export type DailySummaryConfig = z.infer<typeof DailySummaryConfigSchema>;
 
@@ -71,20 +92,22 @@ export type NodeMonitorMode = z.infer<typeof NodeMonitorModeSchema>;
 export const AppConfigSchema = z.object({
   botEnabled: z.boolean().default(false),
   reconcileIntervalMinutes: z.number().int().min(1).max(120).default(5),
-  orderLinkTemplate: z
-    .string()
-    .default('https://mostro.network/app/#/order_link?link={mostroLink}'),
+  orderLinkTemplate: OrderLinkTemplateSchema.default(
+    'https://mostro.network/app/#/order_link?link={mostroLink}'
+  ),
   relays: z
-    .array(z.string().min(1))
+    .array(z.string().trim().min(1).max(2048))
+    .min(1)
+    .max(20)
     .default([
       'wss://relay.mostro.network',
       'wss://nos.lol',
       'wss://relay.damus.io'
     ]),
   allowLocalRelays: z.boolean().default(false),
-  nodeMonitorMode: NodeMonitorModeSchema.default('all'),
+  nodeMonitorMode: NodeMonitorModeSchema.default('selected'),
   /** Hex pubkeys of specifically selected/pinned Mostro nodes */
-  selectedNodes: z.array(z.string().min(1)).default([]),
+  selectedNodes: z.array(z.string().trim().min(1).max(128)).max(100).default([]),
   channels: z
     .object({
       whatsapp: z
@@ -95,7 +118,7 @@ export const AppConfigSchema = z.object({
       telegram: z
         .object({
           enabled: z.boolean().default(false),
-          botToken: z.string().default('')
+          botToken: z.string().max(256).default('')
         })
         .default({ enabled: false, botToken: '' })
     })
@@ -103,11 +126,70 @@ export const AppConfigSchema = z.object({
       whatsapp: { enabled: true },
       telegram: { enabled: false, botToken: '' }
     }),
-  routes: z.array(RouteRuleSchema).default([]),
-  dailySummary: DailySummaryConfigSchema.default({})
+  routes: z.array(RouteRuleSchema).max(100).default([]),
+  dailySummary: DailySummaryConfigSchema.default({
+    enabled: false,
+    time: '09:00',
+    timezone: 'UTC',
+    maxCurrencies: 3,
+    sections: {
+      btcPrice: true,
+      priceMovement: true,
+      offerStats: true,
+      offerCount: true,
+      premiumAnalysis: true,
+      nodeHealth: true
+    },
+    closingMode: 'none',
+    closingMessage: '',
+    randomMessages: []
+  })
 });
 
 export type AppConfig = z.infer<typeof AppConfigSchema>;
+
+export const BotToggleSchema = z.object({ enabled: z.boolean() }).strict();
+export const NodeInputSchema = z
+  .object({
+    pubkeyOrNpub: z.string().trim().min(1).max(128),
+    name: z.string().trim().max(200).optional()
+  })
+  .strict();
+export const SummaryTestSchema = z
+  .object({ routeId: z.string().trim().min(1).max(128).optional() })
+  .strict();
+
+const DailySummarySectionsDraftSchema = z
+  .object({
+    btcPrice: z.boolean().optional(),
+    priceMovement: z.boolean().optional(),
+    offerStats: z.boolean().optional(),
+    offerCount: z.boolean().optional(),
+    premiumAnalysis: z.boolean().optional(),
+    nodeHealth: z.boolean().optional()
+  })
+  .strict();
+
+const DailySummaryDraftSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    time: z.string().regex(/^\d{2}:\d{2}$/, 'Must be HH:MM').optional(),
+    timezone: z.string().max(100).optional(),
+    maxCurrencies: z.number().int().min(1).max(10).optional(),
+    sections: DailySummarySectionsDraftSchema.optional(),
+    closingMode: ClosingModeSchema.optional(),
+    closingMessage: z.string().max(2000).optional(),
+    randomMessages: z.array(z.string().max(1000)).max(50).optional()
+  })
+  .strict();
+
+export const SummaryPreviewSchema = z
+  .object({
+    dailySummary: DailySummaryDraftSchema.optional(),
+    language: LanguageSchema.optional(),
+    currencies: z.array(CurrencyCodeSchema).max(10).optional()
+  })
+  .strict();
 
 export const DEFAULT_CURRENCIES = [
   'USD', 'EUR', 'GBP', 'ARS', 'VES', 'BRL', 'MXN', 'COP', 'CLP', 'PEN',

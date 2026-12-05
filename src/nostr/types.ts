@@ -14,6 +14,8 @@ export interface MostroOrder {
   /** Composite key `${nodePubkey}:${orderId}` */
   orderKey: string;
   orderId: string;
+  /** Nostr event id, used to resolve equal-timestamp revisions deterministically. */
+  eventId?: string;
   nodePubkey: string;
   nodeNpub: string;
   nodeName?: string;

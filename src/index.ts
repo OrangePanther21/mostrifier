@@ -26,6 +26,12 @@ async function main() {
   const orderRepo = new OrderRepository(database);
   const statsRepo = new StatsRepository(database);
   const priceService = new PriceService();
+  const initialConfig = configStore.get();
+  const trustedNostrNodes = initialConfig.nodeMonitorMode === 'selected'
+    ? [...initialConfig.selectedNodes]
+    : [];
+  if (process.env.MOSTRO_USE_MOCK === 'true') trustedNostrNodes.push('a'.repeat(64));
+  priceService.setTrustedNostrNodes(trustedNostrNodes);
 
   // Channel registry (WhatsApp Baileys + Telegram Grammy in parallel)
   const channels = new ChannelRegistry();
@@ -65,25 +71,31 @@ async function main() {
   });
 
   // React to runtime config changes from Web UI
-  configStore.on('changed', async (next: AppConfig, prev: AppConfig) => {
-    await channels.syncWithConfig(next);
-    summaryScheduler.start();
+  configStore.on('changed', (next: AppConfig, prev: AppConfig) => {
+    const trusted = next.nodeMonitorMode === 'selected' ? [...next.selectedNodes] : [];
+    if (useMock) trusted.push('a'.repeat(64));
+    priceService.setTrustedNostrNodes(trusted);
+    void (async () => {
+      await channels.syncWithConfig(next);
+      summaryScheduler.start();
 
-    const relaysOrNodesChanged =
-      JSON.stringify(next.relays) !== JSON.stringify(prev.relays) ||
-      next.allowLocalRelays !== prev.allowLocalRelays ||
-      next.nodeMonitorMode !== prev.nodeMonitorMode ||
-      JSON.stringify(next.selectedNodes) !== JSON.stringify(prev.selectedNodes) ||
-      next.reconcileIntervalMinutes !== prev.reconcileIntervalMinutes;
+      const relaysOrNodesChanged =
+        JSON.stringify(next.relays) !== JSON.stringify(prev.relays) ||
+        next.allowLocalRelays !== prev.allowLocalRelays ||
+        next.nodeMonitorMode !== prev.nodeMonitorMode ||
+        JSON.stringify(next.selectedNodes) !== JSON.stringify(prev.selectedNodes) ||
+        next.reconcileIntervalMinutes !== prev.reconcileIntervalMinutes;
 
-    if (relaysOrNodesChanged && monitor instanceof MostroNostrMonitor) {
-      await monitor.applyConfigUpdate();
-    }
+      if (relaysOrNodesChanged && monitor instanceof MostroNostrMonitor) {
+        await monitor.applyConfigUpdate();
+      }
 
-    // If bot just transitioned from paused -> active, reconcile immediately so active orders flow
-    if (next.botEnabled && !prev.botEnabled) {
-      monitor.reconcileNow().catch((err) => log.warn('Initial reconcile failed', { error: String(err) }));
-    }
+      if (next.botEnabled && !prev.botEnabled) {
+        await monitor.reconcileNow();
+      }
+    })().catch((err) => {
+      log.error('Failed to apply configuration change', { error: String(err) });
+    });
   });
 
   // Start Web UI first so QR codes and setup are immediately reachable
@@ -106,19 +118,34 @@ async function main() {
 
   log.info('Mostrifier initialized and running');
 
+  let shuttingDown = false;
   const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     log.info(`Received ${signal}, shutting down gracefully...`);
     summaryScheduler.stop();
     dispatcher.stopRetryLoop();
-    await monitor.stop();
+    await Promise.all([webServer.stop(), monitor.stop()]);
+    const [dispatcherDrained, summaryDrained] = await Promise.all([
+      dispatcher.drain(),
+      summaryScheduler.drain()
+    ]);
+    if (!dispatcherDrained || !summaryDrained) {
+      log.warn('Shutdown continued with timed-out background work');
+    }
     await channels.stopAll();
-    await webServer.stop();
     database.close();
     process.exit(0);
   };
 
-  process.on('SIGINT', () => void shutdown('SIGINT'));
-  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  const requestShutdown = (signal: string) => {
+    shutdown(signal).catch((err) => {
+      log.error('Graceful shutdown failed', { error: String(err) });
+      process.exit(1);
+    });
+  };
+  process.on('SIGINT', () => requestShutdown('SIGINT'));
+  process.on('SIGTERM', () => requestShutdown('SIGTERM'));
 }
 
 main().catch((err) => {

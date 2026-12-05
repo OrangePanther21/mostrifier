@@ -81,9 +81,9 @@ export class StatsRepository {
   get24hStats(options?: { allowedNodes?: string[] }): Stats24h {
     const cutoff = getHourBucket() - 24;
     const allowedSet =
-      options?.allowedNodes && options.allowedNodes.length > 0
-        ? new Set(options.allowedNodes.map((n) => n.toLowerCase()))
-        : null;
+      options?.allowedNodes === undefined
+        ? null
+        : new Set(options.allowedNodes.map((n) => n.toLowerCase()));
 
     const offerRows = (
       this.database.db

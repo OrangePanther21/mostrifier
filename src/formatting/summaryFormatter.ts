@@ -73,10 +73,12 @@ export function selectTopCurrencies(
   maxCurrencies: number
 ): { displayed: string[]; omittedCount: number; omittedOrders: number } {
   const limit = Math.max(1, maxCurrencies);
-  const pool =
+  const pool = (
     candidateCurrencies.length > 0
       ? Array.from(new Set(candidateCurrencies.map((c) => c.toUpperCase())))
-      : Object.keys(stats.offersByCurrency);
+      : Object.keys(stats.offersByCurrency)
+  ).slice(0, 100);
+  const originalPositions = new Map(pool.map((code, index) => [code, index]));
 
   // Rank currencies with 24h activity first (by volume desc, then order count desc), preserving order for zero-activity ties
   const ranked = [...pool].sort((a, b) => {
@@ -88,7 +90,7 @@ export function selectTopCurrencies(
     const countA = (sa?.buyCount || 0) + (sa?.sellCount || 0);
     const countB = (sb?.buyCount || 0) + (sb?.sellCount || 0);
     if (countA !== countB) return countB - countA;
-    return pool.indexOf(a) - pool.indexOf(b);
+    return (originalPositions.get(a) || 0) - (originalPositions.get(b) || 0);
   });
 
   const displayed = ranked.slice(0, limit);

@@ -10,15 +10,15 @@ Real-time [Mostro](https://mostro.network) P2P order book notifier over Nostr (N
 
 ## Features
 
-- **Live Nostr Subscriptions + Reconciliation:** Subscribes to NIP-69 order events (`kind: 38383`) across Nostr relays with signature verification, conflict resolution by newest `created_at`, and periodic reconciliation for NIP-40 expirations.
-- **Multi-Node Discovery & Pinning:** Automatically discovers Mostro nodes (`kind: 38385`, `kind: 0`, `kind: 38389`, `kind: 10002` NIP-65 relays) and lets you monitor all nodes or pin specific `npub`s (such as your own co-located Mostro node).
+- **Live Nostr Subscriptions + Reconciliation:** Subscribes to NIP-69 order events (`kind: 38383`) across Nostr relays with signature verification, deterministic `created_at`/event-ID conflict resolution, local filter enforcement, bounded relay traffic, and NIP-40 expiration handling.
+- **Multi-Node Discovery & Pinning:** Discovers Mostro nodes (`kind: 38385`, `kind: 0`, `kind: 38389`, `kind: 10002` NIP-65 relays) and supports explicit `npub` pinning. The secure default is selected-node mode; an empty selection monitors nothing.
 - **Parallel Multi-Channel Architecture:**
   - **WhatsApp (Baileys):** Free Linked-Device QR authentication over pure WebSocket — **no Chromium/Puppeteer**, **no paid WhatsApp Business API**, ~50 MB RAM footprint. Supports groups (with live group picker), contacts, delete-for-everyone, and message pinning.
   - **Telegram (grammY):** Supports channels, groups, and direct chats with inline **Buy/Sell on Mostro** deep-link buttons, auto-deletion, and pinning.
   - **Extensible Interface:** Clean `NotificationChannel` contract so Signal (`signal-cli-rest-api`) or Nostr DMs can be added without modifying routing or Nostr core logic.
 - **Per-Channel / Per-Currency Routing:** Route specific currencies, Mostro nodes, order sides (`buy`/`sell`/`all`), languages (`EN`/`ES`), and customizable `mostro:` order deep links to different WhatsApp groups and Telegram channels in parallel.
 - **Auto-Delete Inactive Orders:** Automatically deletes order messages across every channel where they were posted as soon as an order is taken, canceled, or expired (preserves messages if relays are temporarily unreachable).
-- **Daily Summary Reports:** Timezone-aware scheduled reports filtered to your selected nodes, with BTC prices (from Mostro `kind: 30078` rate events with Yadio fallback), 24h price movement, top currencies by 24h volume (default cap 3, configurable), average premiums, Mostro node health, and configurable closing messages.
+- **Daily Summary Reports:** Timezone-aware scheduled reports filtered to your selected nodes, with BTC prices (from explicitly selected Mostro `kind: 30078` publishers with Yadio fallback), 24h price movement, top currencies by 24h volume (default cap 3, configurable), average premiums, Mostro node health, and configurable closing messages.
 - **Mostro-Aligned Web UI:** Dark-first interface matching the official Mostro App & `mostro.network` design language (`#12161F` / `#1A2030` / `#92D64F` lime accent, Outfit/Manrope/JetBrains Mono fonts) with a dark/light theme toggle.
 
 ---
@@ -27,27 +27,41 @@ Real-time [Mostro](https://mostro.network) P2P order book notifier over Nostr (N
 
 ### 1. VPS Co-Located with Mostro (SSH Tunnel — Recommended)
 
-Runs as a separate lightweight container (`< 256 MB` RAM) alongside `mostrod` + LND with **zero port exposure to the public internet** (same security model as ThunderHub). No git clone required:
+Runs as a separate non-root container (`< 256 MB` RAM) alongside `mostrod` with **zero public application-port exposure**. The UI requires authentication, exact Host validation, and same-origin JSON mutations. No git clone is required.
 
-```bash
-mkdir -p ~/mostrifier && cd ~/mostrifier
-curl -O https://raw.githubusercontent.com/OrangePanther21/mostrifier/main/deploy/vps/docker-compose.yml
-docker compose up -d
-```
+1. Download the Compose file and configuration example:
 
-To update later (your SQLite database and WhatsApp Linked Device session persist in `./data`):
+   ```bash
+   mkdir -p ~/mostrifier && cd ~/mostrifier
+   curl -O https://raw.githubusercontent.com/OrangePanther21/mostrifier/main/deploy/vps/docker-compose.yml
+   curl -O https://raw.githubusercontent.com/OrangePanther21/mostrifier/main/deploy/vps/.env.example
+   cp .env.example .env
+   chmod 600 .env
+   ```
 
-```bash
-docker compose pull && docker compose up -d
-```
+2. Edit `.env` before starting anything:
+   - Set `MOSTRIFIER_IMAGE` to the immutable multi-arch digest from the intended GitHub Release. Do not use `latest`.
+   - Set `WEB_AUTH_TOKEN` to a unique value generated with `openssl rand -hex 32`. Keep it out of shell history and shared notes.
+   - Set `MOSTRO_NODES` to your Mostro node's `npub`, or leave it empty to keep monitoring disabled until you pin a node in the UI.
+   - The default `WEB_ALLOWED_HOSTS` already matches the SSH tunnel below. If you change the browser hostname or port, replace this value with the exact Host header, including the port.
 
-The container binds strictly to `127.0.0.1:12598` on the VPS loopback interface. To access the Web UI privately from your computer, open an encrypted SSH tunnel:
+3. Create the state directory for the container's UID/GID 1000 and start it:
+
+   ```bash
+   sudo install -d -m 700 -o 1000 -g 1000 data
+   docker compose pull
+   docker compose up -d
+   ```
+
+To update later, deliberately replace `MOSTRIFIER_IMAGE` with the new reviewed release digest, then run `docker compose pull && docker compose up -d`. SQLite and the WhatsApp linked-device session persist in `./data`.
+
+Open the private SSH tunnel:
 
 ```bash
 ssh -N -L 127.0.0.1:12598:127.0.0.1:12598 user@your-vps-ip
 ```
 
-Then open **`http://127.0.0.1:12598`** in your browser to scan the WhatsApp QR code, configure Telegram, pin your Mostro node `npub`, and create notification routes.
+Then open **`http://127.0.0.1:12598`**. At the browser's Basic Auth prompt, use username **`mostrifier`** and the value of `WEB_AUTH_TOKEN` as the password. Close the tunnel when you are finished.
 
 ### 2. Umbrel
 
@@ -69,12 +83,16 @@ make verify
 
 ## Local Development
 
-Requires **Node.js 20+**.
+Requires **Node.js 24+**.
 
 ```bash
 npm install
 cp .env.example .env
+```
 
+Set `WEB_AUTH_TOKEN` in `.env` to a unique value generated with `openssl rand -hex 32`, then run:
+
+```bash
 # Run with live Nostr relays
 npm run dev
 
@@ -82,7 +100,7 @@ npm run dev
 MOSTRO_USE_MOCK=true npm run dev
 ```
 
-Open `http://127.0.0.1:12598`.
+Open `http://127.0.0.1:12598` and authenticate with username `mostrifier` and your token.
 
 ### Scripts
 
@@ -113,7 +131,7 @@ src/
 │   ├── whatsapp/baileysChannel.ts
 │   └── telegram/telegramChannel.ts
 ├── scheduler/dailySummary.ts    # Timezone-aware daily summary scheduler
-└── web/                         # Express REST + SSE server & Mostro-styled Web UI
+└── web/                         # Authenticated Express REST + bounded SSE & Mostro-styled Web UI
 ```
 
 ## License

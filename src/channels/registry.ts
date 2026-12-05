@@ -53,10 +53,12 @@ export class ChannelRegistry extends EventEmitter {
     if (tg) {
       const prevStatus = tg.getStatus();
       const shouldRun = cfg.channels.telegram.enabled && Boolean(cfg.channels.telegram.botToken);
-      tg.configure(cfg.channels.telegram.enabled, cfg.channels.telegram.botToken);
+      const { changed } = tg.configure(cfg.channels.telegram.enabled, cfg.channels.telegram.botToken);
 
       if (shouldRun) {
-        await tg.start();
+        if (changed || prevStatus.state !== 'connected') {
+          await tg.start();
+        }
       } else if (prevStatus.state !== 'disabled') {
         await tg.stop();
       } else if (cfg.channels.telegram.enabled && !cfg.channels.telegram.botToken) {

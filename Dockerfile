@@ -1,5 +1,5 @@
 # Multi-stage build for Mostrifier (lightweight — zero Chromium required!)
-FROM node:20-slim AS builder
+FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS builder
 
 WORKDIR /app
 
@@ -21,7 +21,7 @@ RUN npm run build
 RUN npm prune --omit=dev
 
 # Production stage
-FROM node:20-slim AS runtime
+FROM node:24-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -49,5 +49,6 @@ EXPOSE 12598
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD curl -fsS http://127.0.0.1:12598/api/health || exit 1
 
-ENTRYPOINT ["/usr/bin/tini", "--"]
+# Keep tini as PID 1 while applying a restrictive umask to the runtime command.
+ENTRYPOINT ["/usr/bin/tini", "--", "/bin/sh", "-c", "umask 077 && exec \"$@\"", "mostrifier"]
 CMD ["node", "dist/index.js"]

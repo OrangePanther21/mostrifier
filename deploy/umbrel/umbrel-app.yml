@@ -18,6 +18,11 @@ description: >-
   - Mostro-aligned dark & light Web UI
 
   No local Mostro node dependency required — connects directly to public Nostr relays.
+
+  Authentication and hostname setup:
+  - Use Basic Auth username mostrifier and the unique app password shown by Umbrel. Umbrel passes this deterministic password to Mostrifier as WEB_AUTH_TOKEN; there is no shared default secret.
+  - WEB_ALLOWED_HOSTS must contain every exact HTTP Host value used to reach the app. Set APP_MOSTRIFIER_WEB_ALLOWED_HOSTS before starting Mostrifier to a comma-separated list such as 127.0.0.1:12598,localhost:12598,umbrel.local,your-domain.example,your-interface.onion. Do not include URL schemes, paths, spaces, or wildcards, and include a port whenever the browser sends one.
+  - The default includes Umbrel's DEVICE_DOMAIN_NAME and DEVICE_HOSTNAME when available, plus loopback health-check hosts. For Tor, a reverse proxy, a custom domain, or a changed local hostname, override APP_MOSTRIFIER_WEB_ALLOWED_HOSTS with the complete list and restart the app. Requests using unlisted hostnames are rejected.
 developer: Orange Panther
 website: https://github.com/OrangePanther21/mostrifier
 dependencies: []
@@ -26,8 +31,9 @@ support: https://github.com/OrangePanther21/mostrifier/issues
 port: 12598
 gallery: []
 path: ""
-defaultUsername: ""
+defaultUsername: "mostrifier"
 defaultPassword: ""
+deterministicPassword: true
 torOnly: false
 permissions: []
 submitter: Orange Panther

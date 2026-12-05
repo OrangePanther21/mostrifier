@@ -92,6 +92,7 @@ describe('Routing & Parallel Multi-Channel Dispatch', () => {
   it('matches routes by currency, side, node, and channel enablement', () => {
     const cfg: AppConfig = AppConfigSchema.parse({
       botEnabled: true,
+      nodeMonitorMode: 'all',
       channels: {
         whatsapp: { enabled: true },
         telegram: { enabled: true, botToken: 'fake' }
@@ -147,6 +148,7 @@ describe('Routing & Parallel Multi-Channel Dispatch', () => {
     const orderRepo = new OrderRepository(db);
     const statsRepo = new StatsRepository(db);
     const priceService = new PriceService();
+    priceService.setTrustedNostrNodes(['a'.repeat(64)]);
     priceService.updateFromNostr({
       nodePubkey: 'a'.repeat(64),
       publishedAt: Date.now(),
@@ -156,6 +158,7 @@ describe('Routing & Parallel Multi-Channel Dispatch', () => {
 
     configStore.update({
       botEnabled: true,
+      nodeMonitorMode: 'all',
       channels: {
         whatsapp: { enabled: true },
         telegram: { enabled: true, botToken: '123:abc' }
@@ -242,6 +245,7 @@ describe('Routing & Parallel Multi-Channel Dispatch', () => {
 
     configStore.update({
       botEnabled: true,
+      nodeMonitorMode: 'all',
       channels: { whatsapp: { enabled: true }, telegram: { enabled: false, botToken: '' } },
       routes: [
         {

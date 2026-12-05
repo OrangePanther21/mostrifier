@@ -1,14 +1,20 @@
-import express, { Express, Request, Response } from 'express';
+import express, { ErrorRequestHandler, Express, Request, Response } from 'express';
 import http from 'http';
+import type { Socket } from 'node:net';
+import { z } from 'zod';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { ChannelRegistry } from '../channels/registry.js';
 import { BaileysWhatsAppChannel } from '../channels/whatsapp/baileysChannel.js';
 import {
   AppConfig,
+  BotToggleSchema,
   COUNTRY_CODES,
   DEFAULT_CURRENCIES,
-  RouteRuleSchema
+  NodeInputSchema,
+  RouteRuleSchema,
+  SummaryPreviewSchema,
+  SummaryTestSchema
 } from '../config/schema.js';
 import { ConfigStore, normalizePubkey, pubkeyToNpub } from '../config/store.js';
 import { DEFAULT_RANDOM_CLOSING_MESSAGES } from '../formatting/closingMessages.js';
@@ -21,9 +27,22 @@ import { OrderRepository } from '../storage/orderRepo.js';
 import { StatsRepository } from '../storage/statsRepo.js';
 import { LogEntry, logger } from '../utils/logger.js';
 import { APP_VERSION } from '../utils/version.js';
+import { asyncHandler, createWebSecurity } from './security.js';
 
 const log = logger.child('web');
+
+function parseStringArrayJson(raw: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
+  } catch {
+    return [];
+  }
+}
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const MAX_SSE_CLIENTS = 20;
+const MAX_SSE_CLIENTS_PER_IP = 3;
 
 const TIMEZONES = [
   { value: 'UTC', label: 'UTC (Coordinated Universal Time)' },
@@ -66,39 +85,90 @@ export interface WebServerDeps {
   summaryScheduler: DailySummaryScheduler;
   host?: string;
   port?: number;
+  authToken?: string;
+  allowedHosts?: string[];
+}
+
+interface SSEClient {
+  response: Response;
+  ip: string;
+  keepAlive: NodeJS.Timeout;
 }
 
 export class WebServer {
   public readonly app: Express;
   private server: http.Server | null = null;
-  private sseClients = new Set<Response>();
+  private sseClients = new Map<Response, SSEClient>();
+  private sockets = new Set<Socket>();
   private readonly host: string;
   private readonly port: number;
+  private readonly security: ReturnType<typeof createWebSecurity>;
 
   constructor(private readonly deps: WebServerDeps) {
     this.app = express();
+    this.app.disable('x-powered-by');
+    this.app.set('case sensitive routing', true);
     this.host = deps.host || process.env.WEB_HOST || '127.0.0.1';
     this.port = deps.port || parseInt(process.env.WEB_PORT || '12598', 10);
+    this.security = createWebSecurity({
+      port: this.port,
+      authToken: deps.authToken,
+      allowedHosts: deps.allowedHosts
+    });
 
     this.setupMiddleware();
     this.setupRoutes();
     this.setupLiveEvents();
+    this.setupErrorHandler();
   }
 
   private setupMiddleware(): void {
-    this.app.use(express.json({ limit: '1mb' }));
+    this.app.use(this.security.headers);
+    this.app.use(this.security.hostGuard);
+    this.app.use(this.security.authenticate);
+    this.app.use('/api', (_req, res, next) => {
+      res.setHeader('Cache-Control', 'no-store');
+      next();
+    });
+    this.app.use(this.security.mutationGuard);
+    this.app.use('/api', (req, res, next) => {
+      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+        this.security.mutationRateLimit(req, res, next);
+        return;
+      }
+      next();
+    });
+    this.app.use(express.json({ limit: '128kb' }));
     const publicDir = path.join(__dirname, 'public');
     this.app.use(express.static(publicDir));
   }
 
+  private closeSSEClient(res: Response): void {
+    const client = this.sseClients.get(res);
+    if (!client) return;
+    clearInterval(client.keepAlive);
+    this.sseClients.delete(res);
+    try {
+      res.end();
+    } catch {
+      // Client is already closed.
+    }
+  }
+
+  private writeSSE(res: Response, payload: string): boolean {
+    try {
+      if (res.write(payload)) return true;
+    } catch {
+      // Close below.
+    }
+    this.closeSSEClient(res);
+    return false;
+  }
+
   private broadcastSSE(type: string, data: unknown): void {
     const payload = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of this.sseClients) {
-      try {
-        res.write(payload);
-      } catch {
-        this.sseClients.delete(res);
-      }
+    for (const res of Array.from(this.sseClients.keys())) {
+      this.writeSSE(res, payload);
     }
   }
 
@@ -128,10 +198,7 @@ export class WebServer {
         whatsapp: cfg.channels.whatsapp,
         telegram: {
           enabled: cfg.channels.telegram.enabled,
-          hasBotToken: Boolean(cfg.channels.telegram.botToken),
-          botTokenMasked: cfg.channels.telegram.botToken
-            ? `${cfg.channels.telegram.botToken.slice(0, 6)}••••${cfg.channels.telegram.botToken.slice(-4)}`
-            : ''
+          hasBotToken: Boolean(cfg.channels.telegram.botToken)
         }
       }
     };
@@ -140,16 +207,7 @@ export class WebServer {
   private setupRoutes(): void {
     // Health endpoint (used by Docker / Start9 / Umbrel)
     this.app.get('/api/health', (_req: Request, res: Response) => {
-      const relays = this.deps.monitor.getRelayStatuses();
-      const connectedRelays = relays.filter((r) => r.connected).length;
-      res.json({
-        status: 'ok',
-        version: APP_VERSION,
-        uptimeSeconds: Math.floor(process.uptime()),
-        botEnabled: this.deps.configStore.get().botEnabled,
-        relaysConnected: connectedRelays,
-        relaysTotal: relays.length
-      });
+      res.json({ status: 'ok', version: APP_VERSION });
     });
 
     // Overview status
@@ -178,7 +236,8 @@ export class WebServer {
           pendingOrders: pendingOrders.length,
           discoveredNodes: nodes.length,
           activeRoutes: cfg.routes.filter((r) => r.enabled).length,
-          offers24h
+          offers24h,
+          failedDeletions: this.deps.orderRepo.getExhaustedDeletionCount()
         }
       });
     });
@@ -191,6 +250,10 @@ export class WebServer {
     // Update config (partial patch)
     this.app.patch('/api/config', (req: Request, res: Response) => {
       try {
+        if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+          res.status(400).json({ error: 'A JSON configuration object is required' });
+          return;
+        }
         const body = req.body as Partial<AppConfig> & {
           channels?: {
             whatsapp?: { enabled?: boolean };
@@ -204,14 +267,29 @@ export class WebServer {
           body.channels.telegram.botToken = current.channels.telegram.botToken;
         }
 
-        // Validate relays if provided
-        if (body.relays) {
+        // Validate relays if provided or if allowLocalRelays changed
+        if (body.relays !== undefined) {
+          if (!Array.isArray(body.relays) || body.relays.some((r) => typeof r !== 'string')) {
+            res.status(400).json({ error: 'Relays must be an array of wss:// Nostr relay URLs' });
+            return;
+          }
           const allowLocal = body.allowLocalRelays ?? current.allowLocalRelays;
           const sanitized = body.relays
             .map((r) => sanitizeRelayUrl(r, allowLocal))
             .filter((r): r is string => Boolean(r));
           if (sanitized.length === 0) {
             res.status(400).json({ error: 'At least one valid wss:// Nostr relay URL is required' });
+            return;
+          }
+          body.relays = Array.from(new Set(sanitized));
+        } else if (body.allowLocalRelays === false && current.allowLocalRelays) {
+          const sanitized = current.relays
+            .map((r) => sanitizeRelayUrl(r, false))
+            .filter((r): r is string => Boolean(r));
+          if (sanitized.length === 0) {
+            res.status(400).json({
+              error: 'Cannot disable local relays without at least one valid public wss:// relay configured'
+            });
             return;
           }
           body.relays = Array.from(new Set(sanitized));
@@ -227,20 +305,24 @@ export class WebServer {
 
     // Toggle bot enabled quickly
     this.app.post('/api/bot/toggle', (req: Request, res: Response) => {
-      const enabled = Boolean(req.body?.enabled);
-      const updated = this.deps.configStore.update({ botEnabled: enabled });
-      res.json({ success: true, botEnabled: updated.botEnabled });
+      try {
+        const body = BotToggleSchema.parse(req.body);
+        const updated = this.deps.configStore.update({ botEnabled: body.enabled });
+        res.json({ success: true, botEnabled: updated.botEnabled });
+      } catch {
+        res.status(400).json({ error: 'Expected a JSON body with a boolean enabled field' });
+      }
     });
 
     // Trigger manual reconciliation
-    this.app.post('/api/reconcile', async (_req: Request, res: Response) => {
-      try {
+    this.app.post(
+      '/api/reconcile',
+      this.security.expensiveRateLimit,
+      asyncHandler(async (_req, res) => {
         await this.deps.monitor.reconcileNow();
         res.json({ success: true, message: 'Order book reconciled with Nostr relays' });
-      } catch (err) {
-        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
+      })
+    );
 
     // Discovered Mostro nodes
     this.app.get('/api/nodes', (_req: Request, res: Response) => {
@@ -255,27 +337,36 @@ export class WebServer {
 
     // Add/pin custom Mostro node by npub or hex pubkey
     this.app.post('/api/nodes', (req: Request, res: Response) => {
-      const raw = String(req.body?.pubkeyOrNpub || '').trim();
-      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : undefined;
-      const hex = normalizePubkey(raw);
-      if (!hex) {
-        res.status(400).json({ error: 'Invalid npub or 64-character hex pubkey' });
-        return;
+      try {
+        const body = NodeInputSchema.parse(req.body);
+        const hex = normalizePubkey(body.pubkeyOrNpub);
+        if (!hex) {
+          res.status(400).json({ error: 'Invalid npub or 64-character hex pubkey' });
+          return;
+        }
+
+        const existing = this.deps.orderRepo.getNode(hex);
+        const cfg = this.deps.configStore.get();
+        const inserted = this.deps.orderRepo.upsertNode(
+          {
+            pubkey: hex,
+            npub: pubkeyToNpub(hex),
+            name: body.name || existing?.name,
+            lastSeenAt: existing?.lastSeenAt || Date.now()
+          },
+          { protected: true, protectedPubkeys: [...cfg.selectedNodes, hex] }
+        );
+        if (!inserted) {
+          res.status(409).json({ error: 'Node storage is at its retention limit' });
+          return;
+        }
+        const nextSelected = Array.from(new Set([...cfg.selectedNodes, hex]));
+        this.deps.configStore.update({ selectedNodes: nextSelected });
+
+        res.json({ success: true, node: this.deps.orderRepo.getNode(hex) });
+      } catch {
+        res.status(400).json({ error: 'Invalid node input' });
       }
-
-      const existing = this.deps.orderRepo.getNode(hex);
-      this.deps.orderRepo.upsertNode({
-        pubkey: hex,
-        npub: pubkeyToNpub(hex),
-        name: name || existing?.name,
-        lastSeenAt: existing?.lastSeenAt || Date.now()
-      });
-
-      const cfg = this.deps.configStore.get();
-      const nextSelected = Array.from(new Set([...cfg.selectedNodes, hex]));
-      this.deps.configStore.update({ selectedNodes: nextSelected });
-
-      res.json({ success: true, node: this.deps.orderRepo.getNode(hex) });
     });
 
     // Pending orders list
@@ -294,7 +385,7 @@ export class WebServer {
         maxAmount: row.max_amount,
         satsAmount: row.sats_amount,
         premium: row.premium,
-        paymentMethods: row.payment_methods ? JSON.parse(row.payment_methods) : [],
+        paymentMethods: parseStringArrayJson(row.payment_methods),
         expiresAt: row.expires_at,
         firstSeenAt: row.first_seen_at
       }));
@@ -302,125 +393,167 @@ export class WebServer {
     });
 
     // WhatsApp-specific endpoints
-    this.app.get('/api/channels/whatsapp/groups', async (req: Request, res: Response) => {
-      const wa = this.deps.channels.get<BaileysWhatsAppChannel>('whatsapp');
-      if (!wa || !wa.isReady()) {
-        res.json([]);
-        return;
-      }
-      const force = req.query.refresh === 'true';
-      const groups = await wa.listGroups(force);
-      res.json(groups);
-    });
-
-    this.app.post('/api/channels/whatsapp/logout', async (_req: Request, res: Response) => {
-      const wa = this.deps.channels.get<BaileysWhatsAppChannel>('whatsapp');
-      if (!wa) {
-        res.status(404).json({ error: 'WhatsApp channel not registered' });
-        return;
-      }
-      await wa.logout();
-      res.json({ success: true, message: 'WhatsApp session cleared. Scan the new QR code.' });
-    });
-
-    // Test a route (saved or unsaved draft)
-    this.app.post('/api/routes/test', async (req: Request, res: Response) => {
-      try {
-        const parsed = RouteRuleSchema.parse({
-          id: req.body.id || 'test-route',
-          name: req.body.name || 'Test Route',
-          ...req.body
-        });
-        const channel = this.deps.channels.get(parsed.channel);
-        if (!channel || !channel.isReady()) {
-          res.status(503).json({ error: `${parsed.channel} channel is not connected yet` });
+    this.app.get(
+      '/api/channels/whatsapp/groups',
+      this.security.expensiveRateLimit,
+      asyncHandler(async (req, res) => {
+        const wa = this.deps.channels.get<BaileysWhatsAppChannel>('whatsapp');
+        if (!wa || !wa.isReady()) {
+          res.json([]);
           return;
         }
-        await channel.sendTest(parsed);
-        res.json({ success: true, message: `Test message sent via ${channel.name}!` });
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
+        const force = req.query.refresh === 'true';
+        const groups = await wa.listGroups(force);
+        res.json(groups);
+      })
+    );
+
+    this.app.post(
+      '/api/channels/whatsapp/logout',
+      this.security.expensiveRateLimit,
+      asyncHandler(async (_req, res) => {
+        const wa = this.deps.channels.get<BaileysWhatsAppChannel>('whatsapp');
+        if (!wa) {
+          res.status(404).json({ error: 'WhatsApp channel not registered' });
+          return;
+        }
+        await wa.logout();
+        res.json({ success: true, message: 'WhatsApp session cleared. Scan the new QR code.' });
+      })
+    );
+
+    // Test a route (saved or unsaved draft)
+    this.app.post(
+      '/api/routes/test',
+      this.security.expensiveRateLimit,
+      asyncHandler(async (req, res) => {
+        try {
+          const input = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body : {};
+          const parsed = RouteRuleSchema.parse({
+            id: 'test-route',
+            name: 'Test Route',
+            ...input
+          });
+          const channel = this.deps.channels.get(parsed.channel);
+          if (!channel || !channel.isReady()) {
+            res.status(503).json({ error: `${parsed.channel} channel is not connected yet` });
+            return;
+          }
+          await channel.sendTest(parsed);
+          res.json({ success: true, message: `Test message sent via ${channel.name}!` });
+        } catch (err) {
+          const message = err instanceof z.ZodError ? 'Invalid route configuration' : String(err);
+          res.status(400).json({ error: message });
+        }
+      })
+    );
 
     // Daily summary preview & test send
-    this.app.post('/api/summary/preview', async (req: Request, res: Response) => {
-      try {
-        const cfg = this.deps.configStore.get();
-        const summaryConfig = {
-          ...cfg.dailySummary,
-          ...(req.body?.dailySummary || {}),
-          sections: {
-            ...cfg.dailySummary.sections,
-            ...(req.body?.dailySummary?.sections || {})
-          }
-        };
-        const language = req.body?.language === 'ES' ? 'ES' : 'EN';
-        const allowedNodes = resolveAllowedNodes(cfg);
-        const stats = this.deps.statsRepo.get24hStats({ allowedNodes });
-        const nodesByPubkey = new Map(this.deps.orderRepo.listNodes().map((n) => [n.pubkey, n]));
+    this.app.post(
+      '/api/summary/preview',
+      this.security.expensiveRateLimit,
+      asyncHandler(async (req, res) => {
+        try {
+          const body = SummaryPreviewSchema.parse(req.body || {});
+          const cfg = this.deps.configStore.get();
+          const summaryConfig = {
+            ...cfg.dailySummary,
+            ...(body.dailySummary || {}),
+            sections: {
+              ...cfg.dailySummary.sections,
+              ...(body.dailySummary?.sections || {})
+            }
+          };
+          const language = body.language || 'EN';
+          const allowedNodes = resolveAllowedNodes(cfg);
+          const stats = this.deps.statsRepo.get24hStats({ allowedNodes });
+          const nodesByPubkey = new Map(this.deps.orderRepo.listNodes().map((n) => [n.pubkey, n]));
 
-        // Default preview currencies: first enabled route's currencies, else active stats currencies, else USD/EUR
-        const activeRouteWithCurrencies = cfg.routes.find((r) => r.enabled && r.currencies.length > 0);
-        const currencies: string[] =
-          Array.isArray(req.body?.currencies) && req.body.currencies.length > 0
-            ? req.body.currencies
+          const activeRouteWithCurrencies = cfg.routes.find((r) => r.enabled && r.currencies.length > 0);
+          const currencies: string[] = body.currencies?.length
+            ? body.currencies
             : activeRouteWithCurrencies
               ? activeRouteWithCurrencies.currencies
-              : Object.keys(stats.offersByCurrency).length > 0
-                ? Object.keys(stats.offersByCurrency)
+              : Object.keys(stats.offersByCurrency).slice(0, 10).length > 0
+                ? Object.keys(stats.offersByCurrency).slice(0, 10)
                 : ['USD', 'EUR'];
 
-        // Use cached prices for fast preview, fallback to sample values if none cached yet
-        const prices = currencies.map((code) => {
-          const cached = this.deps.priceService.getCachedBtcPrice(code);
-          return {
-            currency: code,
-            price: cached || (code === 'EUR' ? 88000 : 95000),
-            change24h: 1.8,
-            source: cached ? ('mostro-nostr' as const) : ('none' as const)
-          };
-        });
+          const prices = currencies.map((code) => {
+            const cached = this.deps.priceService.getCachedBtcPrice(code);
+            return {
+              currency: code,
+              price: cached || (code === 'EUR' ? 88000 : 95000),
+              change24h: 1.8,
+              source: cached ? ('mostro-nostr' as const) : ('none' as const)
+            };
+          });
 
-        const formatted = formatDailySummary({
-          stats,
-          prices,
-          currencies,
-          nodesByPubkey,
-          summaryConfig,
-          language
-        });
-        res.json(formatted);
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
-      }
-    });
+          const formatted = formatDailySummary({
+            stats,
+            prices,
+            currencies,
+            nodesByPubkey,
+            summaryConfig,
+            language
+          });
+          res.json(formatted);
+        } catch (err) {
+          const message = err instanceof z.ZodError ? 'Invalid summary preview input' : String(err);
+          res.status(400).json({ error: message });
+        }
+      })
+    );
 
-    this.app.post('/api/summary/test', async (req: Request, res: Response) => {
-      const routeId = typeof req.body?.routeId === 'string' ? req.body.routeId : undefined;
-      const result = await this.deps.summaryScheduler.sendSummaryToAllRoutes(routeId);
-      if (result.sent === 0 && result.errors.length > 0) {
-        res.status(400).json({ error: result.errors.join('; ') });
-        return;
-      }
-      res.json({
-        success: true,
-        sent: result.sent,
-        errors: result.errors,
-        message: `Daily summary sent to ${result.sent} route(s)`
-      });
-    });
+    this.app.post(
+      '/api/summary/test',
+      this.security.expensiveRateLimit,
+      asyncHandler(async (req, res) => {
+        const body = SummaryTestSchema.parse(req.body || {});
+        const result = await this.deps.summaryScheduler.sendSummaryToAllRoutes(body.routeId);
+        if (result.sent === 0 && result.errors.length > 0) {
+          res.status(400).json({ error: result.errors.join('; ') });
+          return;
+        }
+        res.json({
+          success: true,
+          sent: result.sent,
+          errors: result.errors,
+          message: `Daily summary sent to ${result.sent} route(s)`
+        });
+      })
+    );
 
     // Maintenance endpoints
-    this.app.post('/api/maintenance/clear-orders', (_req: Request, res: Response) => {
-      this.deps.orderRepo.clearAllOrders();
-      res.json({ success: true, message: 'Tracked order history cleared' });
-    });
+    this.app.post(
+      '/api/maintenance/clear-orders',
+      this.security.expensiveRateLimit,
+      (_req: Request, res: Response) => {
+        this.deps.orderRepo.clearAllOrders();
+        res.json({ success: true, message: 'Tracked order history cleared' });
+      }
+    );
 
-    this.app.post('/api/maintenance/reset-stats', (_req: Request, res: Response) => {
-      this.deps.statsRepo.reset();
-      res.json({ success: true, message: '24h statistics reset' });
-    });
+    this.app.post(
+      '/api/maintenance/reset-stats',
+      this.security.expensiveRateLimit,
+      (_req: Request, res: Response) => {
+        this.deps.statsRepo.reset();
+        res.json({ success: true, message: '24h statistics reset' });
+      }
+    );
+
+    this.app.post(
+      '/api/maintenance/retry-deletions',
+      this.security.expensiveRateLimit,
+      (_req: Request, res: Response) => {
+        const restored = this.deps.orderRepo.resetExhaustedDeletionRetries();
+        res.json({
+          success: true,
+          restored,
+          message: `${restored} dead-letter deletion(s) queued for retry`
+        });
+      }
+    );
 
     // Reference metadata for UI dropdowns
     this.app.get('/api/meta', (_req: Request, res: Response) => {
@@ -439,31 +572,54 @@ export class WebServer {
 
     // Unified Server-Sent Events stream (QR codes, channel states, relay states, logs)
     this.app.get('/api/events', (req: Request, res: Response) => {
+      const ip = req.socket.remoteAddress || 'unknown';
+      const clientsForIp = Array.from(this.sseClients.values()).filter((client) => client.ip === ip).length;
+      if (this.sseClients.size >= MAX_SSE_CLIENTS || clientsForIp >= MAX_SSE_CLIENTS_PER_IP) {
+        res.status(429).json({ error: 'Too many event-stream connections' });
+        return;
+      }
+
+      req.socket.setTimeout(0);
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache');
       res.setHeader('Connection', 'keep-alive');
       res.flushHeaders?.();
 
-      this.sseClients.add(res);
-
-      // Push initial snapshot
-      res.write(`event: channels\ndata: ${JSON.stringify(this.deps.channels.getAllStatuses())}\n\n`);
-      res.write(`event: relays\ndata: ${JSON.stringify(this.deps.monitor.getRelayStatuses())}\n\n`);
-
       const keepAlive = setInterval(() => {
-        try {
-          res.write(': ping\n\n');
-        } catch {
-          clearInterval(keepAlive);
-          this.sseClients.delete(res);
-        }
+        this.writeSSE(res, ': ping\n\n');
       }, 25000);
+      this.sseClients.set(res, { response: res, ip, keepAlive });
 
-      req.on('close', () => {
-        clearInterval(keepAlive);
-        this.sseClients.delete(res);
-      });
+      const channels = `event: channels\ndata: ${JSON.stringify(this.deps.channels.getAllStatuses())}\n\n`;
+      const relays = `event: relays\ndata: ${JSON.stringify(this.deps.monitor.getRelayStatuses())}\n\n`;
+      if (!this.writeSSE(res, channels) || !this.writeSSE(res, relays)) return;
+
+      req.on('close', () => this.closeSSEClient(res));
     });
+  }
+
+  private setupErrorHandler(): void {
+    const handler: ErrorRequestHandler = (err, _req, res, next) => {
+      if (res.headersSent) {
+        next(err);
+        return;
+      }
+      if (err instanceof z.ZodError) {
+        res.status(400).json({ error: 'Invalid request input' });
+        return;
+      }
+      if (err?.type === 'entity.too.large') {
+        res.status(413).json({ error: 'Request body is too large' });
+        return;
+      }
+      if (err instanceof SyntaxError && (err as SyntaxError & { status?: number }).status === 400) {
+        res.status(400).json({ error: 'Malformed JSON request' });
+        return;
+      }
+      log.error('Unhandled web request error', { error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: 'Internal server error' });
+    };
+    this.app.use(handler);
   }
 
   start(): Promise<void> {
@@ -472,26 +628,42 @@ export class WebServer {
         log.info(`Web UI listening on http://${this.host}:${this.port}`);
         resolve();
       });
+      this.server.headersTimeout = 10_000;
+      this.server.requestTimeout = 30_000;
+      this.server.keepAliveTimeout = 5_000;
+      this.server.maxRequestsPerSocket = 1_000;
+      this.server.on('connection', (socket) => {
+        this.sockets.add(socket);
+        socket.on('close', () => this.sockets.delete(socket));
+      });
       this.server.on('error', reject);
     });
   }
 
   stop(): Promise<void> {
-    return new Promise((resolve) => {
-      for (const client of this.sseClients) {
-        try {
-          client.end();
-        } catch {
-          // ignore
-        }
-      }
-      this.sseClients.clear();
+    for (const res of Array.from(this.sseClients.keys())) {
+      this.closeSSEClient(res);
+    }
+    const server = this.server;
+    if (!server) return Promise.resolve();
 
-      if (this.server) {
-        this.server.close(() => resolve());
-      } else {
+    return new Promise((resolve) => {
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(forceCloseTimer);
+        this.server = null;
         resolve();
-      }
+      };
+      const forceCloseTimer = setTimeout(() => {
+        server.closeAllConnections();
+        for (const socket of this.sockets) socket.destroy();
+        this.sockets.clear();
+        finish();
+      }, 2000);
+      server.close(finish);
+      server.closeIdleConnections();
     });
   }
 }
