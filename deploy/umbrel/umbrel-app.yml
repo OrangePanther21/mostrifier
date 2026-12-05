@@ -2,7 +2,7 @@ manifestVersion: 1
 id: mostrifier
 category: finance
 name: Mostrifier
-version: "1.1.0"
+version: "1.1.1"
 tagline: Real-time WhatsApp & Telegram alerts for Mostro P2P orders
 description: >-
   Monitor Mostro P2P order books over Nostr (NIP-69)
@@ -39,9 +39,9 @@ permissions: []
 submitter: Orange Panther
 submission: https://github.com/getumbrel/umbrel-apps
 releaseNotes: >-
-  Version 1.1.0 - Security Hardening & Web UI Authentication
+  Version 1.1.1 - Node Discovery UX & Relay Diagnostics
 
-  - Web UI login screen, first-run password setup, and in-app password rotation
-  - End-to-end Nostr event verification, SSRF protections, and fail-closed node monitoring
-  - SQLite schema v2, serialized order dispatch, WhatsApp/Telegram reliability hardening
-  - Hardened Node 24 non-root container and VPS/Umbrel/Start9 configs
+  - Keep public Mostro node discovery (kind 38385) active on startup while keeping order monitoring fail-closed to selected nodes
+  - Surface non-101 HTTP relay handshake errors (e.g. HTTP 503) immediately instead of waiting for handshake timeout
+  - Add clear onboarding banners when no nodes are selected and sort selected nodes first
+  - Make WEB_AUTH_TOKEN optional in VPS Docker Compose to support first-run Web UI password setup by default

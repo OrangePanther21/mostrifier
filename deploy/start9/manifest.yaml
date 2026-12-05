@@ -1,7 +1,7 @@
 id: mostrifier
 title: Mostrifier
-version: 1.1.0
-release-notes: Security hardening, Web UI login and password management, Nostr verification, SQLite schema v2, and hardened Node 24 container.
+version: 1.1.1
+release-notes: Keep public Mostro node discovery active on startup while keeping order monitoring fail-closed, immediate relay HTTP error reporting, and improved node-selection UX.
 license: mit
 wrapper-repo: https://github.com/OrangePanther21/mostrifier
 upstream-repo: https://github.com/OrangePanther21/mostrifier
