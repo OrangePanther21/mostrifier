@@ -1,7 +1,7 @@
 id: mostrifier
 title: Mostrifier
-version: 1.0.0
-release-notes: Initial release with live NIP-69 Nostr monitoring, WhatsApp (Baileys), Telegram, routing rules, auto-delete, and daily summaries.
+version: 1.1.0
+release-notes: Security hardening, Web UI login and password management, Nostr verification, SQLite schema v2, and hardened Node 24 container.
 license: mit
 wrapper-repo: https://github.com/OrangePanther21/mostrifier
 upstream-repo: https://github.com/OrangePanther21/mostrifier

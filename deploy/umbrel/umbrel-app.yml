@@ -2,7 +2,7 @@ manifestVersion: 1
 id: mostrifier
 category: finance
 name: Mostrifier
-version: "1.0.0"
+version: "1.1.0"
 tagline: Real-time WhatsApp & Telegram alerts for Mostro P2P orders
 description: >-
   Monitor Mostro P2P order books over Nostr (NIP-69)
@@ -39,8 +39,9 @@ permissions: []
 submitter: Orange Panther
 submission: https://github.com/getumbrel/umbrel-apps
 releaseNotes: >-
-  Version 1.0.0 - Initial Release
+  Version 1.1.0 - Security Hardening & Web UI Authentication
 
-  - Live Mostro NIP-69 order monitoring over Nostr
-  - Multi-channel WhatsApp (Baileys) & Telegram notifications in parallel
-  - Per-currency routing, auto-deletion, and daily summary reports
+  - Web UI login screen, first-run password setup, and in-app password rotation
+  - End-to-end Nostr event verification, SSRF protections, and fail-closed node monitoring
+  - SQLite schema v2, serialized order dispatch, WhatsApp/Telegram reliability hardening
+  - Hardened Node 24 non-root container and VPS/Umbrel/Start9 configs
