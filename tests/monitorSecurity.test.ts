@@ -23,7 +23,7 @@ function signedEvent(kind: number, tags: string[][], content = '', secretKey = g
 }
 
 describe('Mostro monitor trust boundaries', () => {
-  it('defaults to monitoring no nodes and accepts rates only from explicitly selected authors', () => {
+  it('defaults to selected-node mode: discovers public node info but accepts orders and rates only from selected authors', () => {
     const database = new AppDatabase(':memory:');
     databases.push(database);
     const config = new ConfigStore(database);
@@ -46,29 +46,63 @@ describe('Mostro monitor trust boundaries', () => {
       '',
       secretKey
     );
+    const orderEvent = signedEvent(
+      MOSTRO_KINDS.ORDER,
+      [
+        ['d', 'unselected-order'],
+        ['k', 'sell'],
+        ['f', 'USD'],
+        ['s', 'pending'],
+        ['y', 'mostro'],
+        ['z', 'order']
+      ],
+      '',
+      secretKey
+    );
     let rateUpdates = 0;
+    let emittedOrders = 0;
     monitor.on('ratesUpdated', () => rateUpdates++);
-    const handle = (event: NostrEvent) =>
+    monitor.on('order', () => emittedOrders++);
+    const handleMeta = (event: NostrEvent) =>
       (monitor as unknown as { handleMetadataEvent: (event: NostrEvent) => void }).handleMetadataEvent(event);
+    const handleOrder = (event: NostrEvent) =>
+      (monitor as unknown as { handleOrderEvent: (event: NostrEvent) => void }).handleOrderEvent(event);
 
-    handle(rateEvent);
-    handle(infoEvent);
+    // Public node directory discovery works with 0 selected nodes, while rates and orders stay fail-closed
+    handleMeta(rateEvent);
+    handleMeta(infoEvent);
+    handleOrder(orderEvent);
     expect(rateUpdates).toBe(0);
-    expect(orders.getNode(rateEvent.pubkey)).toBeUndefined();
+    expect(emittedOrders).toBe(0);
+    expect(orders.getNode(infoEvent.pubkey)).toBeDefined();
 
+    // Selecting the node enables both rates and orders for that author only
     config.update({ selectedNodes: [rateEvent.pubkey] });
-    handle(rateEvent);
-    handle(infoEvent);
+    handleMeta(rateEvent);
+    handleOrder(orderEvent);
     expect(rateUpdates).toBe(1);
-    expect(orders.getNode(rateEvent.pubkey)).toBeDefined();
+    expect(emittedOrders).toBe(1);
 
     const otherRate = signedEvent(
       MOSTRO_KINDS.EXCHANGE_RATES,
       [['d', 'mostro-rates']],
       JSON.stringify({ BTC: { USD: 1 } })
     );
-    handle(otherRate);
+    const otherOrder = signedEvent(
+      MOSTRO_KINDS.ORDER,
+      [
+        ['d', 'other-order'],
+        ['k', 'sell'],
+        ['f', 'USD'],
+        ['s', 'pending'],
+        ['y', 'mostro'],
+        ['z', 'order']
+      ]
+    );
+    handleMeta(otherRate);
+    handleOrder(otherOrder);
     expect(rateUpdates).toBe(1);
+    expect(emittedOrders).toBe(1);
   });
 
   it('does not let an unsigned newer candidate shadow valid metadata', async () => {

@@ -235,6 +235,18 @@ export class NostrRelayPool extends EventEmitter {
         }
       });
 
+      ws.on('unexpected-response', (_req, res) => {
+        if (this.relays.get(conn.url) !== conn || conn.ws !== ws) return;
+        conn.lastError = `Relay returned HTTP ${res.statusCode ?? 'error'}`;
+        log.debug(`Relay unexpected HTTP response (${conn.url}): ${res.statusCode}`);
+        try {
+          res.resume();
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+      });
+
       ws.on('error', (err) => {
         if (this.relays.get(conn.url) !== conn || conn.ws !== ws) return;
         const message = err instanceof Error ? err.message : String(err);

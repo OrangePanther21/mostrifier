@@ -63,19 +63,18 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
     const generation = ++this.generation;
     const cfg = this.configStore.get();
 
-    const noSelectedNodes = cfg.nodeMonitorMode === 'selected' && cfg.selectedNodes.length === 0;
-    const bootstrapRelays = noSelectedNodes
-      ? []
-      : cfg.relays
-          .map((u) => sanitizeRelayUrl(u, cfg.allowLocalRelays))
-          .filter((u): u is string => Boolean(u));
+    const bootstrapRelays = cfg.relays
+      .map((u) => sanitizeRelayUrl(u, cfg.allowLocalRelays))
+      .filter((u): u is string => Boolean(u));
 
     log.info(`Starting Mostro Nostr monitor with ${bootstrapRelays.length} bootstrap relays`);
     this.pool.setRelays(bootstrapRelays, 'bootstrap', cfg.allowLocalRelays);
-    if (noSelectedNodes) this.pool.setRelays([], 'nip65', cfg.allowLocalRelays);
+    if (cfg.nodeMonitorMode === 'selected' && cfg.selectedNodes.length === 0) {
+      this.pool.setRelays([], 'nip65', cfg.allowLocalRelays);
+    }
 
     // Wait briefly for initial connections before opening subscriptions
-    if (!noSelectedNodes) await new Promise((r) => setTimeout(r, 1500));
+    if (bootstrapRelays.length > 0) await new Promise((r) => setTimeout(r, 1500));
     if (!this.running || generation !== this.generation) return;
 
     this.setupLiveSubscriptions();
@@ -114,19 +113,28 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
     if (!this.running) return;
     const generation = ++this.generation;
     const cfg = this.configStore.get();
-    const noSelectedNodes = cfg.nodeMonitorMode === 'selected' && cfg.selectedNodes.length === 0;
-    const bootstrapRelays = noSelectedNodes
-      ? []
-      : cfg.relays
-          .map((u) => sanitizeRelayUrl(u, cfg.allowLocalRelays))
-          .filter((u): u is string => Boolean(u));
+    const bootstrapRelays = cfg.relays
+      .map((u) => sanitizeRelayUrl(u, cfg.allowLocalRelays))
+      .filter((u): u is string => Boolean(u));
 
     this.pool.setRelays(bootstrapRelays, 'bootstrap', cfg.allowLocalRelays);
-    if (noSelectedNodes) this.pool.setRelays([], 'nip65', cfg.allowLocalRelays);
+    if (cfg.nodeMonitorMode === 'selected' && cfg.selectedNodes.length === 0) {
+      this.pool.setRelays([], 'nip65', cfg.allowLocalRelays);
+    }
+
+    // If no bootstrap relay is connected yet (e.g. relay list just changed), wait briefly for handshakes
+    const hasConnectedRelay = this.pool.getStatuses().some((r) => r.connected);
+    if (!hasConnectedRelay && bootstrapRelays.length > 0) {
+      await new Promise((r) => setTimeout(r, 1500));
+      if (!this.running || generation !== this.generation) return;
+    }
+
     this.clearLiveSubscriptions();
     this.setupLiveSubscriptions();
     this.scheduleReconciliation();
     await this.refreshNodeRelaysAndMetadata(generation);
+    if (!this.running || generation !== this.generation) return;
+    await this.reconcileNow(generation);
   }
 
   getRelayStatuses(): RelayStatus[] {
@@ -208,53 +216,58 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
 
   private setupLiveSubscriptions(): void {
     const authors = this.getMonitoredAuthors();
-    if (authors && authors.length === 0) {
-      log.info('Selected-node mode has no selected nodes; live monitoring disabled');
-      return;
-    }
+    const hasMonitoredAuthors = !authors || authors.length > 0;
     const sinceRecent = Math.floor(Date.now() / 1000) - 24 * 60 * 60;
 
-    // 1. Orders subscription (kind 38383)
-    const orderFilter: Filter = {
-      kinds: [MOSTRO_KINDS.ORDER],
-      '#y': ['mostro'],
-      '#z': ['order'],
-      since: sinceRecent,
-      ...(authors ? { authors } : {})
-    };
+    // 1. Orders subscription (kind 38383) — strictly scoped to monitored authors (fail-closed if empty)
+    if (hasMonitoredAuthors) {
+      const orderFilter: Filter = {
+        kinds: [MOSTRO_KINDS.ORDER],
+        '#y': ['mostro'],
+        '#z': ['order'],
+        since: sinceRecent,
+        ...(authors ? { authors } : {})
+      };
 
-    const orderSubId = this.pool.subscribe([orderFilter], (event) => {
-      this.handleOrderEvent(event);
-    });
-    this.liveSubIds.push(orderSubId);
+      const orderSubId = this.pool.subscribe([orderFilter], (event) => {
+        this.handleOrderEvent(event);
+      });
+      this.liveSubIds.push(orderSubId);
+    } else {
+      log.info('Selected-node mode has no selected nodes; order monitoring paused (node discovery active)');
+    }
 
-    // 2. Node discovery & metadata (kind 38385 info, 38389 health, 30078 rates)
+    // 2. Always discover public Mostro nodes (kind 38385 info) so users can browse & select nodes in the UI.
+    //    Health, profiles, and exchange rates remain strictly scoped to monitored authors.
     const metaFilters: Filter[] = [
       {
         kinds: [MOSTRO_KINDS.INFO],
         '#y': ['mostro'],
         '#z': ['info'],
-        since: Math.floor(Date.now() / 1000) - 7 * 24 * 60 * 60,
-        ...(authors ? { authors } : {})
-      },
-      {
-        kinds: [MOSTRO_KINDS.HEALTH],
-        since: Math.floor(Date.now() / 1000) - 6 * 60 * 60,
-        ...(authors ? { authors } : {})
-      },
-      {
-        kinds: [MOSTRO_KINDS.EXCHANGE_RATES],
-        '#d': ['mostro-rates'],
-        since: Math.floor(Date.now() / 1000) - 2 * 60 * 60,
-        ...(authors ? { authors } : {})
+        since: Math.floor(Date.now() / 1000) - 7 * 24 * 60 * 60
       }
     ];
-    if (authors) {
-      metaFilters.push({
-        kinds: [MOSTRO_KINDS.PROFILE],
-        authors,
-        since: Math.floor(Date.now() / 1000) - 7 * 24 * 60 * 60
-      });
+    if (hasMonitoredAuthors) {
+      metaFilters.push(
+        {
+          kinds: [MOSTRO_KINDS.HEALTH],
+          since: Math.floor(Date.now() / 1000) - 6 * 60 * 60,
+          ...(authors ? { authors } : {})
+        },
+        {
+          kinds: [MOSTRO_KINDS.EXCHANGE_RATES],
+          '#d': ['mostro-rates'],
+          since: Math.floor(Date.now() / 1000) - 2 * 60 * 60,
+          ...(authors ? { authors } : {})
+        }
+      );
+      if (authors) {
+        metaFilters.push({
+          kinds: [MOSTRO_KINDS.PROFILE],
+          authors,
+          since: Math.floor(Date.now() / 1000) - 7 * 24 * 60 * 60
+        });
+      }
     }
 
     const metaSubId = this.pool.subscribe(metaFilters, (event) => {
@@ -296,8 +309,11 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
   }
 
   private handleMetadataEvent(event: NostrEvent): void {
-    if (!isValidNostrEvent(event) || !this.isAuthorAllowed(event.pubkey)) return;
+    if (!isValidNostrEvent(event)) return;
     if (event.kind === MOSTRO_KINDS.INFO) {
+      // Allow public Mostro node discovery (kind 38385) regardless of selected-node filter
+      // so the Web UI can list available nodes for users to pick from. Only record node health
+      // stats for monitored authors; orders, NIP-65 relays, and exchange rates stay fail-closed.
       const info = parseNodeInfoEvent(event);
       if (info) {
         const accepted = this.orderRepo.upsertNodeEvent(
@@ -308,10 +324,17 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
           this.nodeWriteOptions(info.pubkey)
         );
         if (!accepted) return;
-        this.statsRepo.recordNodeCheck(info.pubkey, !info.maintenanceMode);
+        if (this.isAuthorAllowed(info.pubkey)) {
+          this.statsRepo.recordNodeCheck(info.pubkey, !info.maintenanceMode);
+        }
         this.emit('nodeDiscovered', this.orderRepo.getNode(info.pubkey) || info);
       }
-    } else if (event.kind === MOSTRO_KINDS.PROFILE) {
+      return;
+    }
+
+    if (!this.isAuthorAllowed(event.pubkey)) return;
+
+    if (event.kind === MOSTRO_KINDS.PROFILE) {
       const profile = parseNodeProfileEvent(event);
       if (profile && profile.pubkey) {
         const existing = this.orderRepo.getNode(profile.pubkey);
@@ -388,6 +411,23 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
 
     if (knownPubkeys.size === 0) {
       if (cfg.nodeMonitorMode === 'selected') this.pool.setRelays([], 'nip65', cfg.allowLocalRelays);
+      // Even with no selected nodes yet, run a one-shot discovery query for kind 38385
+      // so the Nodes & Relays directory populates immediately after startup.
+      const { events: discovered } = await this.pool.query(
+        [
+          {
+            kinds: [MOSTRO_KINDS.INFO],
+            '#y': ['mostro'],
+            '#z': ['info'],
+            since: Math.floor(Date.now() / 1000) - 7 * 24 * 60 * 60
+          }
+        ],
+        { timeoutMs: 6000 }
+      );
+      if (!this.running || expectedGeneration !== this.generation) return;
+      for (const ev of discovered) {
+        this.handleMetadataEvent(ev);
+      }
       return;
     }
     const authors = Array.from(knownPubkeys).slice(0, 100);

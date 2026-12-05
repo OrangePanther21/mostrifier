@@ -175,6 +175,14 @@
       <main class="content">
         <!-- OVERVIEW TAB -->
         <section class="tab-panel active" id="tab-overview">
+          <div class="callout-banner" id="no-nodes-banner" hidden>
+            <div class="callout-body">
+              <strong>No Mostro nodes selected yet</strong>
+              <span>Relays are discovering available Mostro nodes, but live order monitoring stays paused until you select at least one node.</span>
+            </div>
+            <button class="btn btn-primary btn-sm" id="banner-goto-nodes-btn">Select Nodes →</button>
+          </div>
+
           <div class="stats-grid">
             <div class="stat-card">
               <span class="stat-label">Active Pending Orders</span>
@@ -357,6 +365,13 @@
               </div>
               <div>
                 <button class="btn btn-secondary" id="add-node-btn" style="width: 100%;">+ Pin Node</button>
+              </div>
+            </div>
+
+            <div class="callout-banner" id="nodes-selection-banner" hidden>
+              <div class="callout-body">
+                <strong>Selected-node mode is active — no nodes selected yet</strong>
+                <span>Pick one or more discovered Mostro nodes below, or pin a custom <span class="mono">npub</span> above, to start monitoring orders.</span>
               </div>
             </div>
 

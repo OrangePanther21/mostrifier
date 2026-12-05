@@ -392,11 +392,19 @@ function renderConfig() {
     ? 'A bot token is saved. Leave the field empty to keep it.'
     : 'Create a bot with @BotFather and paste its token here.';
 
-  $('node-monitor-mode').value = cfg.nodeMonitorMode || 'all';
+  $('node-monitor-mode').value = cfg.nodeMonitorMode || 'selected';
+  const noSelectedNodes = cfg.nodeMonitorMode === 'selected' && (!cfg.selectedNodes || cfg.selectedNodes.length === 0);
   $('stat-monitor-mode').textContent =
     cfg.nodeMonitorMode === 'selected'
-      ? `Pinned ${cfg.selectedNodes.length} node(s)`
+      ? noSelectedNodes
+        ? 'No nodes selected (monitoring paused)'
+        : `Monitoring ${cfg.selectedNodes.length} selected node(s)`
       : 'Monitoring all discovered nodes';
+
+  const overviewBanner = $('no-nodes-banner');
+  if (overviewBanner) overviewBanner.hidden = !noSelectedNodes;
+  const nodesBanner = $('nodes-selection-banner');
+  if (nodesBanner) nodesBanner.hidden = !noSelectedNodes;
 
   $('relays-textarea').value = (cfg.relays || []).join('\n');
   $('allow-local-relays').checked = Boolean(cfg.allowLocalRelays);
@@ -506,7 +514,8 @@ function renderNodes() {
     return;
   }
 
-  list.innerHTML = state.nodes
+  list.innerHTML = [...state.nodes]
+    .sort((a, b) => Number(Boolean(b.selected)) - Number(Boolean(a.selected)) || (b.lastSeenAt || 0) - (a.lastSeenAt || 0))
     .map((n) => {
       const feeStr = typeof n.fee === 'number' ? `Fee ${(n.fee * 100).toFixed(2)}%` : '';
       const currencies = n.fiatCurrencies?.length ? n.fiatCurrencies.slice(0, 8).join(', ') : 'All currencies';
@@ -901,6 +910,11 @@ function bindEvents() {
     } catch (err) {
       toast(err.message, true);
     }
+  });
+
+  $('banner-goto-nodes-btn')?.addEventListener('click', () => {
+    const tabBtn = document.querySelector('.nav-item[data-tab="nodes"]');
+    if (tabBtn) tabBtn.click();
   });
 
   // Nodes & Relays
