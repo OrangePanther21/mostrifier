@@ -63,6 +63,12 @@ services:
       SIGNAL_ENABLED: ${SIGNAL_ENABLED:-false}
       SIGNAL_API_URL: ${SIGNAL_API_URL:-http://signal-api:8080}
       SIGNAL_PHONE_NUMBER: ${SIGNAL_PHONE_NUMBER:-}
+      TOR_ENABLED: ${TOR_ENABLED:-false}
+      TOR_PROXY: ${TOR_PROXY:-}
+      TOR_ROUTE_NOSTR: ${TOR_ROUTE_NOSTR:-true}
+      TOR_ROUTE_PRICES: ${TOR_ROUTE_PRICES:-true}
+      TOR_ROUTE_TELEGRAM: ${TOR_ROUTE_TELEGRAM:-true}
+      TOR_ROUTE_WHATSAPP: ${TOR_ROUTE_WHATSAPP:-false}
 
   signal-api:
     profiles: ["signal"]
@@ -71,6 +77,7 @@ services:
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
+    pids_limit: 256
     cpus: 0.50
     mem_limit: 512m
     logging:
@@ -85,3 +92,21 @@ services:
       MODE: json-rpc
       SIGNAL_CLI_UID: "1000"
       SIGNAL_CLI_GID: "1000"
+      HTTPS_PROXY: "${SIGNAL_HTTPS_PROXY:-}"
+
+  tor:
+    profiles: ["tor"]
+    image: "${TOR_IMAGE:-dperson/torproxy:latest}"
+    container_name: mostrifier-tor
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    cpus: 0.25
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+    # No host port published: reachable only on the internal Compose network at socks5h://tor:9050.

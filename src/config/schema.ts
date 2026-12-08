@@ -111,6 +111,34 @@ export const DailySummaryConfigSchema = z.object({
 });
 export type DailySummaryConfig = z.infer<typeof DailySummaryConfigSchema>;
 
+const TorProxyUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine(
+    (value) => {
+      if (value === '') return true;
+      try {
+        const parsed = new URL(value);
+        return (parsed.protocol === 'socks5h:' || parsed.protocol === 'socks5:') && Boolean(parsed.hostname);
+      } catch {
+        return false;
+      }
+    },
+    { message: 'Tor proxy URL must be a valid socks5h:// (or socks5://) URL' }
+  );
+
+export const TorConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  proxyUrl: TorProxyUrlSchema.default('socks5h://127.0.0.1:9050'),
+  routeNostr: z.boolean().default(true),
+  routePrices: z.boolean().default(true),
+  routeTelegram: z.boolean().default(true),
+  /** Off by default — Meta frequently blocks/flags Tor exit IPs */
+  routeWhatsApp: z.boolean().default(false)
+});
+export type TorConfig = z.infer<typeof TorConfigSchema>;
+
 export const NodeMonitorModeSchema = z.enum(['all', 'selected']);
 export type NodeMonitorMode = z.infer<typeof NodeMonitorModeSchema>;
 
@@ -160,6 +188,14 @@ export const AppConfigSchema = z.object({
       signal: { enabled: false, apiUrl: 'http://signal-api:8080', phoneNumber: '' }
     }),
   routes: z.array(RouteRuleSchema).max(100).default([]),
+  tor: TorConfigSchema.default({
+    enabled: false,
+    proxyUrl: 'socks5h://127.0.0.1:9050',
+    routeNostr: true,
+    routePrices: true,
+    routeTelegram: true,
+    routeWhatsApp: false
+  }),
   dailySummary: DailySummaryConfigSchema.default({
     enabled: false,
     time: '09:00',

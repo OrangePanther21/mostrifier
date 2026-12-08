@@ -576,6 +576,73 @@
             <button class="btn btn-primary btn-sm" id="save-general-btn">Save General Settings</button>
           </div>
 
+          <div class="card" id="tor-settings-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Tor Outbound Proxy (SOCKS5H)</h2>
+                <p class="card-subtitle">Route outbound Nostr relays (including <code>.onion</code> relays), price lookups, and messaging channels through Tor without DNS leaks</p>
+              </div>
+              <span class="chip" id="tor-status-chip">Disabled</span>
+            </div>
+
+            <div class="list-stack" style="margin-bottom: 14px;">
+              <div class="switch-row">
+                <span class="switch-label">Enable Outbound Tor Proxy (fail-closed — never falls back to clearnet)</span>
+                <label class="switch">
+                  <input type="checkbox" id="tor-enabled">
+                  <span class="slider"></span>
+                </label>
+              </div>
+
+              <div class="form-group">
+                <label for="tor-proxy-url">Tor SOCKS5H Proxy URL</label>
+                <input type="text" id="tor-proxy-url" class="mono" placeholder="socks5h://127.0.0.1:9050">
+                <span class="form-hint">Examples: <code>socks5h://127.0.0.1:9050</code> (local Tor daemon), <code>socks5h://tor:9050</code> (Docker Compose Tor sidecar), or Umbrel's Tor proxy. <code>socks5://</code> is automatically upgraded to <code>socks5h://</code> so DNS never leaks.</span>
+              </div>
+
+              <div class="form-grid">
+                <div class="switch-row">
+                  <span class="switch-label">Nostr Relays (enables <code>.onion</code> relays)</span>
+                  <label class="switch">
+                    <input type="checkbox" id="tor-route-nostr" checked>
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="switch-row">
+                  <span class="switch-label">Exchange Rates (Yadio API)</span>
+                  <label class="switch">
+                    <input type="checkbox" id="tor-route-prices" checked>
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="switch-row">
+                  <span class="switch-label">Telegram Bot API</span>
+                  <label class="switch">
+                    <input type="checkbox" id="tor-route-telegram" checked>
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div class="switch-row">
+                  <span class="switch-label">WhatsApp (experimental — Meta may block Tor exits)</span>
+                  <label class="switch">
+                    <input type="checkbox" id="tor-route-whatsapp">
+                    <span class="slider"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div id="tor-test-result" class="form-hint" style="margin-bottom: 12px;"></div>
+
+            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+              <button class="btn btn-primary btn-sm" id="save-tor-btn">Save Tor Settings</button>
+              <button class="btn btn-secondary btn-sm" id="test-tor-btn">Test Tor Connection</button>
+            </div>
+            <p class="form-hint" style="margin-top: 10px;">
+              Note: For the Signal sidecar container, set <code>SIGNAL_HTTPS_PROXY=socks5://tor:9050</code> in Docker Compose so <code>signal-cli</code> also routes through Tor.
+            </p>
+          </div>
+
           <div class="card" id="password-settings-card">
             <div class="card-header">
               <div>

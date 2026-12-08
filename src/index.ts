@@ -15,6 +15,7 @@ import { AppDatabase } from './storage/db.js';
 import { OrderRepository } from './storage/orderRepo.js';
 import { StatsRepository } from './storage/statsRepo.js';
 import { logger } from './utils/logger.js';
+import { TorProxyManager } from './utils/tor.js';
 import { WebServer } from './web/server.js';
 
 const log = logger.child('app');
@@ -26,8 +27,10 @@ async function main() {
   const configStore = new ConfigStore(database);
   const orderRepo = new OrderRepository(database);
   const statsRepo = new StatsRepository(database);
-  const priceService = new PriceService();
   const initialConfig = configStore.get();
+  const torProxy = new TorProxyManager();
+  torProxy.configure(initialConfig.tor);
+  const priceService = new PriceService(torProxy);
   const trustedNostrNodes = initialConfig.nodeMonitorMode === 'selected'
     ? [...initialConfig.selectedNodes]
     : [];
@@ -36,15 +39,15 @@ async function main() {
 
   // Channel registry (WhatsApp Baileys + Telegram Grammy + Signal REST API in parallel)
   const channels = new ChannelRegistry();
-  channels.register(new BaileysWhatsAppChannel());
-  channels.register(new TelegramChannel());
+  channels.register(new BaileysWhatsAppChannel(undefined, torProxy));
+  channels.register(new TelegramChannel(torProxy));
   channels.register(new SignalChannel());
 
   // Order monitor (live Nostr or mock)
   const useMock = process.env.MOSTRO_USE_MOCK === 'true';
   const monitor: OrderMonitor = useMock
     ? new MockMostroMonitor(orderRepo, statsRepo)
-    : new MostroNostrMonitor(configStore, orderRepo, statsRepo);
+    : new MostroNostrMonitor(configStore, orderRepo, statsRepo, torProxy);
 
   const dispatcher = new OrderDispatcher(configStore, orderRepo, statsRepo, channels, priceService);
   const summaryScheduler = new DailySummaryScheduler(
@@ -77,11 +80,13 @@ async function main() {
     const trusted = next.nodeMonitorMode === 'selected' ? [...next.selectedNodes] : [];
     if (useMock) trusted.push('a'.repeat(64));
     priceService.setTrustedNostrNodes(trusted);
+    const torChanges = torProxy.configure(next.tor);
     void (async () => {
       await channels.syncWithConfig(next);
       summaryScheduler.start();
 
       const relaysOrNodesChanged =
+        torChanges.nostrChanged ||
         JSON.stringify(next.relays) !== JSON.stringify(prev.relays) ||
         next.allowLocalRelays !== prev.allowLocalRelays ||
         next.nodeMonitorMode !== prev.nodeMonitorMode ||
@@ -89,7 +94,7 @@ async function main() {
         next.reconcileIntervalMinutes !== prev.reconcileIntervalMinutes;
 
       if (relaysOrNodesChanged && monitor instanceof MostroNostrMonitor) {
-        await monitor.applyConfigUpdate();
+        await monitor.applyConfigUpdate(torChanges.nostrChanged);
       }
 
       if (next.botEnabled && !prev.botEnabled) {
@@ -108,7 +113,8 @@ async function main() {
     channels,
     monitor,
     priceService,
-    summaryScheduler
+    summaryScheduler,
+    torProxy
   });
   await webServer.start();
 
@@ -136,6 +142,7 @@ async function main() {
       log.warn('Shutdown continued with timed-out background work');
     }
     await channels.stopAll();
+    torProxy.destroy();
     database.close();
     process.exit(0);
   };

@@ -16,7 +16,7 @@ const SENSITIVE_KEY =
 
 function redactSecrets(text: string): string {
   return text
-    .replace(/\b(?:wss?|https?):\/\/[^\s<>"']+/gi, (raw) => {
+    .replace(/\b(?:wss?|https?|socks5h?):\/\/[^\s<>"']+/gi, (raw) => {
       try {
         const url = new URL(raw);
         url.username = '';

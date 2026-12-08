@@ -27,6 +27,7 @@ import { DailySummaryScheduler, resolveAllowedNodes } from '../scheduler/dailySu
 import { OrderRepository } from '../storage/orderRepo.js';
 import { StatsRepository } from '../storage/statsRepo.js';
 import { LogEntry, logger } from '../utils/logger.js';
+import { normalizeTorProxyUrl, TorProxyManager } from '../utils/tor.js';
 import { APP_VERSION } from '../utils/version.js';
 import { AuthStore } from './authStore.js';
 import { asyncHandler, createWebSecurity } from './security.js';
@@ -85,6 +86,7 @@ export interface WebServerDeps {
   monitor: OrderMonitor;
   priceService: PriceService;
   summaryScheduler: DailySummaryScheduler;
+  torProxy?: TorProxyManager;
   host?: string;
   port?: number;
   authToken?: string;
@@ -361,6 +363,15 @@ export class WebServer {
         isReconciling: this.deps.monitor.isReconciling(),
         nextReconcileTime: this.deps.monitor.getNextReconcileTime(),
         nextDailySummaryTime: this.deps.summaryScheduler.getNextRunTime(),
+        tor: {
+          enabled: cfg.tor.enabled,
+          proxyUrl: cfg.tor.proxyUrl,
+          routeNostr: cfg.tor.routeNostr,
+          routePrices: cfg.tor.routePrices,
+          routeTelegram: cfg.tor.routeTelegram,
+          routeWhatsApp: cfg.tor.routeWhatsApp,
+          configError: this.deps.torProxy?.getConfigError() ?? null
+        },
         channels: this.deps.channels.getAllStatuses(),
         relays,
         counts: {
@@ -399,7 +410,16 @@ export class WebServer {
           body.channels.telegram.botToken = current.channels.telegram.botToken;
         }
 
-        // Validate relays if provided or if allowLocalRelays changed
+        // Normalize Tor proxy URL if supplied
+        if (body.tor?.proxyUrl !== undefined) {
+          const rawProxy = body.tor.proxyUrl.trim();
+          body.tor.proxyUrl = rawProxy ? normalizeTorProxyUrl(rawProxy) : '';
+        }
+
+        const nextTor = body.tor ? { ...current.tor, ...body.tor } : current.tor;
+        const allowOnion = Boolean(nextTor.enabled && nextTor.routeNostr);
+
+        // Validate relays if provided or if allowLocalRelays / Tor Nostr routing changed
         if (body.relays !== undefined) {
           if (!Array.isArray(body.relays) || body.relays.some((r) => typeof r !== 'string')) {
             res.status(400).json({ error: 'Relays must be an array of wss:// Nostr relay URLs' });
@@ -407,7 +427,7 @@ export class WebServer {
           }
           const allowLocal = body.allowLocalRelays ?? current.allowLocalRelays;
           const sanitized = body.relays
-            .map((r) => sanitizeRelayUrl(r, allowLocal))
+            .map((r) => sanitizeRelayUrl(r, allowLocal, allowOnion))
             .filter((r): r is string => Boolean(r));
           if (sanitized.length === 0) {
             res.status(400).json({ error: 'At least one valid wss:// Nostr relay URL is required' });
@@ -416,7 +436,7 @@ export class WebServer {
           body.relays = Array.from(new Set(sanitized));
         } else if (body.allowLocalRelays === false && current.allowLocalRelays) {
           const sanitized = current.relays
-            .map((r) => sanitizeRelayUrl(r, false))
+            .map((r) => sanitizeRelayUrl(r, false, allowOnion))
             .filter((r): r is string => Boolean(r));
           if (sanitized.length === 0) {
             res.status(400).json({
@@ -434,6 +454,21 @@ export class WebServer {
         res.status(400).json({ error: msg });
       }
     });
+
+    // Test Tor SOCKS5H proxy connectivity against check.torproject.org
+    this.app.post(
+      '/api/tor/test',
+      this.security.expensiveRateLimit,
+      asyncHandler(async (req: Request, res: Response) => {
+        const proxyUrl = typeof req.body?.proxyUrl === 'string' ? req.body.proxyUrl.trim() : undefined;
+        const manager = this.deps.torProxy ?? new TorProxyManager();
+        if (!this.deps.torProxy) {
+          manager.configure(this.deps.configStore.get().tor);
+        }
+        const result = await manager.testConnection(proxyUrl);
+        res.status(result.ok ? 200 : 502).json(result);
+      })
+    );
 
     // Toggle bot enabled quickly
     this.app.post('/api/bot/toggle', (req: Request, res: Response) => {

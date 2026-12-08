@@ -18,6 +18,7 @@ import {
 } from './parser.js';
 import { MostroOrder, OrderMonitor, RelayStatus } from './types.js';
 import { logger } from '../utils/logger.js';
+import { TorProxyManager } from '../utils/tor.js';
 
 const log = logger.child('mostro-monitor');
 const MAX_ORDER_REVISIONS = 5000;
@@ -34,7 +35,7 @@ interface OrderRevision {
  * - NIP-65 (kind 10002) relay discovery for monitored nodes every 6 hours
  */
 export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
-  private pool = new NostrRelayPool();
+  private pool: NostrRelayPool;
   private liveSubIds: string[] = [];
   private reconcileTimer: NodeJS.Timeout | null = null;
   private nip65Timer: NodeJS.Timeout | null = null;
@@ -49,12 +50,19 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
   constructor(
     private readonly configStore: ConfigStore,
     private readonly orderRepo: OrderRepository,
-    private readonly statsRepo: StatsRepository
+    private readonly statsRepo: StatsRepository,
+    private readonly torProxy?: TorProxyManager
   ) {
     super();
+    this.pool = new NostrRelayPool(torProxy);
     this.pool.on('status', (statuses: RelayStatus[]) => {
       this.emit('relayStatusChanged', statuses);
     });
+  }
+
+  private allowOnionRelays(): boolean {
+    const cfg = this.configStore.get();
+    return Boolean(cfg.tor?.enabled && cfg.tor?.routeNostr);
   }
 
   async start(): Promise<void> {
@@ -62,9 +70,10 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
     this.running = true;
     const generation = ++this.generation;
     const cfg = this.configStore.get();
+    const allowOnion = this.allowOnionRelays();
 
     const bootstrapRelays = cfg.relays
-      .map((u) => sanitizeRelayUrl(u, cfg.allowLocalRelays))
+      .map((u) => sanitizeRelayUrl(u, cfg.allowLocalRelays, allowOnion))
       .filter((u): u is string => Boolean(u));
 
     log.info(`Starting Mostro Nostr monitor with ${bootstrapRelays.length} bootstrap relays`);
@@ -74,7 +83,7 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
     }
 
     // Wait briefly for initial connections before opening subscriptions
-    if (bootstrapRelays.length > 0) await new Promise((r) => setTimeout(r, 1500));
+    if (bootstrapRelays.length > 0) await new Promise((r) => setTimeout(r, allowOnion ? 3500 : 1500));
     if (!this.running || generation !== this.generation) return;
 
     this.setupLiveSubscriptions();
@@ -109,23 +118,27 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
     log.info('Mostro Nostr monitor stopped');
   }
 
-  async applyConfigUpdate(): Promise<void> {
+  async applyConfigUpdate(forceReconnectRelays = false): Promise<void> {
     if (!this.running) return;
     const generation = ++this.generation;
     const cfg = this.configStore.get();
+    const allowOnion = this.allowOnionRelays();
     const bootstrapRelays = cfg.relays
-      .map((u) => sanitizeRelayUrl(u, cfg.allowLocalRelays))
+      .map((u) => sanitizeRelayUrl(u, cfg.allowLocalRelays, allowOnion))
       .filter((u): u is string => Boolean(u));
 
+    if (forceReconnectRelays) {
+      this.pool.reconnectAll();
+    }
     this.pool.setRelays(bootstrapRelays, 'bootstrap', cfg.allowLocalRelays);
     if (cfg.nodeMonitorMode === 'selected' && cfg.selectedNodes.length === 0) {
       this.pool.setRelays([], 'nip65', cfg.allowLocalRelays);
     }
 
-    // If no bootstrap relay is connected yet (e.g. relay list just changed), wait briefly for handshakes
+    // If no bootstrap relay is connected yet (e.g. relay list or Tor proxy just changed), wait briefly for handshakes
     const hasConnectedRelay = this.pool.getStatuses().some((r) => r.connected);
     if (!hasConnectedRelay && bootstrapRelays.length > 0) {
-      await new Promise((r) => setTimeout(r, 1500));
+      await new Promise((r) => setTimeout(r, allowOnion ? 3500 : 1500));
       if (!this.running || generation !== this.generation) return;
     }
 
@@ -468,7 +481,7 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
 
     for (const ev of latestByAuthorKind.values()) {
       if (ev.kind === MOSTRO_KINDS.RELAY_LIST) {
-        const relays = parseRelayListEvent(ev, cfg.allowLocalRelays);
+        const relays = parseRelayListEvent(ev, cfg.allowLocalRelays, this.allowOnionRelays());
         if (relays.length > 0) {
           const existing = this.orderRepo.getNode(ev.pubkey.toLowerCase());
           if (existing) {

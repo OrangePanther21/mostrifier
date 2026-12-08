@@ -1,5 +1,6 @@
 import { ExchangeRatesPayload } from '../nostr/types.js';
 import { logger } from '../utils/logger.js';
+import { TorProxyManager } from '../utils/tor.js';
 
 const log = logger.child('pricing');
 
@@ -40,6 +41,35 @@ export class PriceService {
   private readonly nostrTtlMs = 20 * 60 * 1000;
   private readonly yadioTtlMs = 5 * 60 * 1000;
   private readonly yadioNegativeTtlMs = 30 * 1000;
+  private torProxy?: TorProxyManager;
+
+  constructor(torProxy?: TorProxyManager) {
+    this.torProxy = torProxy;
+  }
+
+  setTorProxy(torProxy?: TorProxyManager): void {
+    this.torProxy = torProxy;
+  }
+
+  private async fetchJson(url: string): Promise<{ ok: boolean; data: unknown }> {
+    const headers = { Accept: 'application/json', 'User-Agent': 'Mostrifier/1.0' };
+    if (this.torProxy?.isActiveFor('prices')) {
+      const agent = this.torProxy.getAgentFor('prices')!;
+      const res = await TorProxyManager.requestWithAgent(url, agent, {
+        headers,
+        timeoutMs: 15_000,
+        maxBytes: 512 * 1024
+      });
+      if (!res.ok) return { ok: false, data: null };
+      return { ok: true, data: JSON.parse(res.body) };
+    }
+    const resp = await fetch(url, {
+      headers,
+      signal: AbortSignal.timeout(8000)
+    });
+    if (!resp.ok) return { ok: false, data: null };
+    return { ok: true, data: await resp.json() };
+  }
 
   setTrustedNostrNodes(nodes: Iterable<string>): void {
     this.trustedNostrNodes = new Set(Array.from(nodes, (node) => node.toLowerCase()));
@@ -203,12 +233,9 @@ export class PriceService {
     // Stablecoins pegged to USD
     const queryCode = code === 'USDT' || code === 'USDC' ? 'USD' : code;
     try {
-      const resp = await fetch(`https://api.yadio.io/exrates/${encodeURIComponent(queryCode)}`, {
-        headers: { Accept: 'application/json', 'User-Agent': 'Mostrifier/1.0' },
-        signal: AbortSignal.timeout(8000)
-      });
+      const resp = await this.fetchJson(`https://api.yadio.io/exrates/${encodeURIComponent(queryCode)}`);
       if (resp.ok) {
-        const data: unknown = await resp.json();
+        const data: unknown = resp.data;
         const btc = data && typeof data === 'object' && !Array.isArray(data)
           ? (data as { BTC?: unknown }).BTC
           : undefined;
@@ -237,12 +264,9 @@ export class PriceService {
     if (price !== null && includeMovement && !['BTC', 'LBTC', 'RBTC'].includes(code)) {
       const queryCode = code === 'USDT' || code === 'USDC' ? 'USD' : code;
       try {
-        const resp = await fetch(`https://api.yadio.io/today/24/${encodeURIComponent(queryCode)}`, {
-          headers: { Accept: 'application/json', 'User-Agent': 'Mostrifier/1.0' },
-          signal: AbortSignal.timeout(8000)
-        });
+        const resp = await this.fetchJson(`https://api.yadio.io/today/24/${encodeURIComponent(queryCode)}`);
         if (resp.ok) {
-          const data: unknown = await resp.json();
+          const data: unknown = resp.data;
           if (Array.isArray(data) && data.length > 0) {
             const oldest = data[data.length - 1] as { avg24?: unknown };
             if (typeof oldest?.avg24 === 'number' && Number.isFinite(oldest.avg24) && oldest.avg24 > 0) {

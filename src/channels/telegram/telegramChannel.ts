@@ -2,6 +2,7 @@ import { EventEmitter } from 'events';
 import { Bot, InlineKeyboard } from 'grammy';
 import { ChannelType, RouteRule } from '../../config/schema.js';
 import { logger } from '../../utils/logger.js';
+import { TorProxyManager } from '../../utils/tor.js';
 import {
   ChannelConnectionState,
   ChannelMessagePayload,
@@ -22,12 +23,26 @@ export class TelegramChannel extends EventEmitter implements NotificationChannel
   private state: ChannelConnectionState = 'disabled';
   private detail?: string;
   private accountInfo?: ChannelStatus['accountInfo'];
+  private torProxy?: TorProxyManager;
+  private activeProxyKey = '';
+
+  constructor(torProxy?: TorProxyManager) {
+    super();
+    this.torProxy = torProxy;
+  }
 
   configure(enabled: boolean, botToken: string): { changed: boolean } {
     const normalizedToken = botToken.trim();
-    const changed = this.enabled !== enabled || this.botToken !== normalizedToken;
+    const nextProxyKey = this.torProxy?.isActiveFor('telegram')
+      ? `tor:${this.torProxy.getProxyUrl()}:${this.torProxy.getConfigError() ?? ''}`
+      : 'direct';
+    const changed =
+      this.enabled !== enabled ||
+      this.botToken !== normalizedToken ||
+      this.activeProxyKey !== nextProxyKey;
     this.enabled = enabled;
     this.botToken = normalizedToken;
+    this.activeProxyKey = nextProxyKey;
     return { changed };
   }
 
@@ -64,7 +79,22 @@ export class TelegramChannel extends EventEmitter implements NotificationChannel
 
     this.setState('connecting', 'Verifying Telegram bot token...');
     try {
-      const bot = new Bot(this.botToken);
+      const torAgent = this.torProxy?.isActiveFor('telegram')
+        ? this.torProxy.getAgentFor('telegram')
+        : undefined;
+      const bot = new Bot(
+        this.botToken,
+        torAgent
+          ? {
+              client: {
+                baseFetchConfig: {
+                  agent: torAgent as never,
+                  compress: true
+                }
+              }
+            }
+          : undefined
+      );
       const me = await bot.api.getMe();
       this.bot = bot;
       this.accountInfo = {
@@ -72,8 +102,13 @@ export class TelegramChannel extends EventEmitter implements NotificationChannel
         name: me.first_name,
         username: me.username ? `@${me.username}` : undefined
       };
-      this.setState('connected', `Connected as ${this.accountInfo.username || me.first_name}`);
-      log.info(`Telegram bot connected as ${this.accountInfo.username || me.first_name}`);
+      this.setState(
+        'connected',
+        `Connected as ${this.accountInfo.username || me.first_name}${torAgent ? ' (via Tor)' : ''}`
+      );
+      log.info(
+        `Telegram bot connected as ${this.accountInfo.username || me.first_name}${torAgent ? ' via Tor' : ''}`
+      );
     } catch (err) {
       this.bot = null;
       this.accountInfo = undefined;

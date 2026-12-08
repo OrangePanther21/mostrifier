@@ -417,6 +417,24 @@ function renderConfig() {
     $('sig-api-url').value = cfg.channels.signal.apiUrl || 'http://signal-api:8080';
     $('sig-phone').value = cfg.channels.signal.phoneNumber || '';
   }
+  if (cfg.tor) {
+    $('tor-enabled').checked = Boolean(cfg.tor.enabled);
+    $('tor-proxy-url').value = cfg.tor.proxyUrl || 'socks5h://127.0.0.1:9050';
+    $('tor-route-nostr').checked = cfg.tor.routeNostr !== false;
+    $('tor-route-prices').checked = cfg.tor.routePrices !== false;
+    $('tor-route-telegram').checked = cfg.tor.routeTelegram !== false;
+    $('tor-route-whatsapp').checked = Boolean(cfg.tor.routeWhatsApp);
+    const chip = $('tor-status-chip');
+    if (chip) {
+      if (cfg.tor.enabled) {
+        chip.className = 'chip chip-lime';
+        chip.textContent = 'Enabled';
+      } else {
+        chip.className = 'chip';
+        chip.textContent = 'Disabled';
+      }
+    }
+  }
 
   $('node-monitor-mode').value = cfg.nodeMonitorMode || 'selected';
   const noSelectedNodes = cfg.nodeMonitorMode === 'selected' && (!cfg.selectedNodes || cfg.selectedNodes.length === 0);
@@ -1114,6 +1132,44 @@ function bindEvents() {
     const reconcileIntervalMinutes = Math.max(1, parseInt($('set-reconcile').value, 10) || 5);
     const orderLinkTemplate = $('set-link-template').value.trim();
     saveConfigPatch({ reconcileIntervalMinutes, orderLinkTemplate }, 'General settings saved');
+  });
+
+  // Tor Outbound Proxy
+  $('save-tor-btn').addEventListener('click', () => {
+    const tor = {
+      enabled: $('tor-enabled').checked,
+      proxyUrl: $('tor-proxy-url').value.trim() || 'socks5h://127.0.0.1:9050',
+      routeNostr: $('tor-route-nostr').checked,
+      routePrices: $('tor-route-prices').checked,
+      routeTelegram: $('tor-route-telegram').checked,
+      routeWhatsApp: $('tor-route-whatsapp').checked
+    };
+    saveConfigPatch({ tor }, 'Tor proxy settings saved & reconnecting');
+  });
+
+  $('test-tor-btn').addEventListener('click', async () => {
+    const btn = $('test-tor-btn');
+    const out = $('tor-test-result');
+    btn.disabled = true;
+    btn.textContent = 'Testing Tor...';
+    out.textContent = 'Checking Tor exit via check.torproject.org...';
+    try {
+      const proxyUrl = $('tor-proxy-url').value.trim();
+      const res = await api('/api/tor/test', {
+        method: 'POST',
+        body: JSON.stringify({ proxyUrl })
+      });
+      out.textContent = `Connected via Tor exit ${res.ip || '(unknown)'} in ${res.latencyMs}ms`;
+      out.style.color = 'var(--lime)';
+      toast('Tor SOCKS5H proxy verified');
+    } catch (err) {
+      out.textContent = `Tor test failed: ${err.message}`;
+      out.style.color = 'var(--sell)';
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Test Tor Connection';
+    }
   });
 
   // Change password (Settings tab)

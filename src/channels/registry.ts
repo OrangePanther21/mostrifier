@@ -44,6 +44,9 @@ export class ChannelRegistry extends EventEmitter {
       if (cfg.channels.whatsapp.enabled) {
         if (wa.getStatus().state === 'disabled') {
           wa.start().catch((err) => log.error('Failed to start WhatsApp channel', { error: String(err) }));
+        } else if (wa.hasProxyChanged()) {
+          await wa.stop();
+          wa.start().catch((err) => log.error('Failed to restart WhatsApp channel', { error: String(err) }));
         }
       } else if (wa.getStatus().state !== 'disabled') {
         await wa.stop();

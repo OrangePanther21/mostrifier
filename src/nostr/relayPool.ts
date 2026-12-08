@@ -1,11 +1,13 @@
 import { EventEmitter } from 'events';
 import dns from 'node:dns';
+import type http from 'node:http';
 import type { LookupFunction } from 'node:net';
 import WebSocket from 'ws';
 import { matchFilters, type Event as NostrEvent, type Filter } from 'nostr-tools';
 import { isGlobalIpAddress, isValidNostrEvent } from './parser.js';
 import { RelayStatus } from './types.js';
 import { logger } from '../utils/logger.js';
+import { TorProxyManager } from '../utils/tor.js';
 
 const log = logger.child('nostr-pool');
 
@@ -95,6 +97,29 @@ export class NostrRelayPool extends EventEmitter {
   private subscriptions = new Map<string, ActiveSubscription>();
   private pendingQueries = new Map<string, PendingQuery>();
   private subCounter = 0;
+  private torProxy?: TorProxyManager;
+
+  constructor(torProxy?: TorProxyManager) {
+    super();
+    this.torProxy = torProxy;
+  }
+
+  setTorProxy(torProxy?: TorProxyManager): void {
+    this.torProxy = torProxy;
+  }
+
+  /** Forces all active relays to reconnect (e.g. when Tor proxy settings change). */
+  reconnectAll(): void {
+    const entries = Array.from(this.relays.values()).map((c) => ({
+      url: c.url,
+      source: c.source,
+      allowLocal: c.allowLocal
+    }));
+    for (const entry of entries) {
+      this.removeRelay(entry.url);
+      this.addRelay(entry.url, entry.source, entry.allowLocal);
+    }
+  }
 
   setRelays(
     urls: string[],
@@ -191,12 +216,16 @@ export class NostrRelayPool extends EventEmitter {
   private connectRelay(conn: RelayConnection): void {
     if (conn.destroyed) return;
     try {
+      const useTor = Boolean(this.torProxy?.isActiveFor('nostr'));
+      const agent: http.Agent | undefined = useTor ? this.torProxy!.getAgentFor('nostr') : undefined;
       const ws = new WebSocket(conn.url, {
-        handshakeTimeout: 10000,
+        handshakeTimeout: useTor ? 25000 : 10000,
         maxPayload: RELAY_POOL_LIMITS.maxPayload,
         perMessageDeflate: false,
         followRedirects: false,
-        lookup: createValidatingLookup(conn.allowLocal)
+        // When routing through Tor SOCKS5H, let the proxy perform remote DNS resolution
+        // (supports .onion relays and prevents clearnet DNS leaks).
+        ...(agent ? { agent } : { lookup: createValidatingLookup(conn.allowLocal) })
       });
       conn.ws = ws;
 

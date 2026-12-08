@@ -493,7 +493,7 @@ export function parseNodeProfileEvent(event: NostrEvent, _legacyOption?: boolean
 export function parseRelayListEvent(
   event: NostrEvent,
   allowLocalRelays = false,
-  _legacyOption?: boolean
+  allowOnionRelays = false
 ): string[] {
   const verified = validateAndVerify(event, MOSTRO_KINDS.RELAY_LIST);
   if (!verified) return [];
@@ -502,7 +502,7 @@ export function parseRelayListEvent(
   const relays: string[] = [];
   for (const tag of event.tags) {
     if (tag[0] !== 'r' || !tag[1]) continue;
-    const normalized = sanitizeRelayUrl(tag[1], allowLocalRelays);
+    const normalized = sanitizeRelayUrl(tag[1], allowLocalRelays, allowOnionRelays);
     if (normalized) relays.push(normalized);
     if (relays.length >= 50) break;
   }
@@ -614,14 +614,28 @@ export function isGlobalIpAddress(host: string): boolean {
   return false;
 }
 
-export function sanitizeRelayUrl(raw: string, allowLocalRelays = false): string | null {
+export function sanitizeRelayUrl(
+  raw: string,
+  allowLocalRelays = false,
+  allowOnionRelays = false
+): string | null {
   if (typeof raw !== 'string' || raw.length === 0 || raw.length > 2048) return null;
   try {
     const url = new URL(raw.trim());
-    if (url.protocol !== 'wss:' && !(allowLocalRelays && url.protocol === 'ws:')) return null;
     if (url.username || url.password || !url.hostname) return null;
 
     const hostname = url.hostname.toLowerCase();
+    const dnsName = hostname.replace(/\.$/, '');
+    const isOnion = dnsName.endsWith('.onion') && dnsName.length > '.onion'.length;
+
+    if (isOnion) {
+      if (!allowOnionRelays) return null;
+      if (url.protocol !== 'ws:' && url.protocol !== 'wss:') return null;
+      return url.toString().replace(/\/$/, '');
+    }
+
+    if (url.protocol !== 'wss:' && !(allowLocalRelays && url.protocol === 'ws:')) return null;
+
     const literal = hostname.startsWith('[') && hostname.endsWith(']')
       ? hostname.slice(1, -1)
       : hostname;
@@ -629,7 +643,6 @@ export function sanitizeRelayUrl(raw: string, allowLocalRelays = false): string 
       if (isIP(literal) !== 0) {
         if (!isGlobalIpAddress(literal)) return null;
       } else {
-        const dnsName = hostname.replace(/\.$/, '');
         if (
           dnsName === 'localhost' ||
           dnsName === 'local' ||

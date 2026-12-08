@@ -76,6 +76,12 @@ export class ConfigStore extends EventEmitter {
       process.env.SIGNAL_ENABLED === 'true' ||
       (process.env.SIGNAL_ENABLED !== 'false' && Boolean(signalPhoneNumber));
 
+    const torProxyEnv = (process.env.TOR_PROXY || process.env.SOCKS_PROXY || '').trim();
+    const torProxyUrl = torProxyEnv || 'socks5h://127.0.0.1:9050';
+    const torEnabled =
+      process.env.TOR_ENABLED === 'true' ||
+      (process.env.TOR_ENABLED !== 'false' && Boolean(torProxyEnv));
+
     return AppConfigSchema.parse({
       botEnabled: process.env.BOT_ENABLED === 'true',
       reconcileIntervalMinutes: Number.isFinite(reconcileMinutes) ? Math.max(1, reconcileMinutes) : 5,
@@ -98,6 +104,14 @@ export class ConfigStore extends EventEmitter {
         }
       },
       routes: [],
+      tor: {
+        enabled: torEnabled,
+        proxyUrl: torProxyUrl,
+        routeNostr: process.env.TOR_ROUTE_NOSTR !== 'false',
+        routePrices: process.env.TOR_ROUTE_PRICES !== 'false',
+        routeTelegram: process.env.TOR_ROUTE_TELEGRAM !== 'false',
+        routeWhatsApp: process.env.TOR_ROUTE_WHATSAPP === 'true'
+      },
       dailySummary: {}
     });
   }
@@ -151,6 +165,12 @@ export class ConfigStore extends EventEmitter {
             signal: { ...this.config.channels.signal, ...patch.channels.signal }
           }
         : this.config.channels,
+      tor: patch.tor
+        ? {
+            ...this.config.tor,
+            ...patch.tor
+          }
+        : this.config.tor,
       dailySummary: patch.dailySummary
         ? {
             ...this.config.dailySummary,

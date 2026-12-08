@@ -17,6 +17,7 @@ import qrcodeTerminal from 'qrcode-terminal';
 import { ChannelType, RouteRule } from '../../config/schema.js';
 import { resolveDataDir, securePrivateDirectory } from '../../storage/db.js';
 import { logger } from '../../utils/logger.js';
+import { TorProxyManager } from '../../utils/tor.js';
 import {
   ChannelConnectionState,
   ChannelMessagePayload,
@@ -50,11 +51,21 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
   private generation = 0;
   private lifecycle: Promise<void> = Promise.resolve();
   private readonly credentialWrites = new Set<Promise<void>>();
+  private torProxy?: TorProxyManager;
+  private activeProxyKey = 'direct';
 
-  constructor(authDir?: string) {
+  constructor(authDir?: string, torProxy?: TorProxyManager) {
     super();
     this.authDir = authDir || process.env.WHATSAPP_AUTH_PATH || path.join(resolveDataDir(), 'whatsapp-auth');
+    this.torProxy = torProxy;
     securePrivateDirectory(this.authDir);
+  }
+
+  hasProxyChanged(): boolean {
+    const nextKey = this.torProxy?.isActiveFor('whatsapp')
+      ? `tor:${this.torProxy.getProxyUrl()}:${this.torProxy.getConfigError() ?? ''}`
+      : 'direct';
+    return nextKey !== this.activeProxyKey;
   }
 
   getStatus(): ChannelStatus {
@@ -208,17 +219,28 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
       const { state, saveCreds } = await useMultiFileAuthState(this.authDir);
       if (!this.enabled || this.generation !== generation) return;
 
+      const useTor = Boolean(this.torProxy?.isActiveFor('whatsapp'));
+      this.activeProxyKey = useTor
+        ? `tor:${this.torProxy!.getProxyUrl()}:${this.torProxy!.getConfigError() ?? ''}`
+        : 'direct';
+      const torAgent = useTor ? this.torProxy!.getAgentFor('whatsapp') : undefined;
+
       let version: [number, number, number] | undefined;
-      try {
-        const fetched = await fetchLatestWaWebVersion();
-        if (!this.enabled || this.generation !== generation) return;
-        version = fetched.version;
-        log.debug(`Using WhatsApp Web version ${version.join('.')}`);
-      } catch (err) {
-        if (!this.enabled || this.generation !== generation) return;
-        log.warn('Could not fetch latest WhatsApp Web version, using Baileys default', {
-          error: err instanceof Error ? err.message : String(err)
-        });
+      if (!useTor) {
+        try {
+          const fetched = await fetchLatestWaWebVersion();
+          if (!this.enabled || this.generation !== generation) return;
+          version = fetched.version;
+          log.debug(`Using WhatsApp Web version ${version.join('.')}`);
+        } catch (err) {
+          if (!this.enabled || this.generation !== generation) return;
+          log.warn('Could not fetch latest WhatsApp Web version, using Baileys default', {
+            error: err instanceof Error ? err.message : String(err)
+          });
+        }
+      } else {
+        // Avoid direct clearnet fetch('https://web.whatsapp.com/sw.js') when routing WhatsApp through Tor.
+        log.info('Connecting WhatsApp WebSocket via Tor SOCKS5H (skipping direct version check)');
       }
 
       const baileysLogger = pino({ level: 'silent' });
@@ -236,6 +258,7 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
       };
       const sock = makeWASocket({
         ...(version ? { version } : {}),
+        ...(torAgent ? { agent: torAgent, fetchAgent: torAgent } : {}),
         auth: {
           creds: state.creds,
           keys: makeCacheableSignalKeyStore(guardedKeys, baileysLogger as never)
