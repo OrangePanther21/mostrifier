@@ -95,7 +95,8 @@ describe('Routing & Parallel Multi-Channel Dispatch', () => {
       nodeMonitorMode: 'all',
       channels: {
         whatsapp: { enabled: true },
-        telegram: { enabled: true, botToken: 'fake' }
+        telegram: { enabled: true, botToken: 'fake' },
+        signal: { enabled: true, apiUrl: 'http://signal-api:8080', phoneNumber: '' }
       },
       routes: [
         {
@@ -126,6 +127,16 @@ describe('Routing & Parallel Multi-Channel Dispatch', () => {
           language: 'ES'
         },
         {
+          id: 'r-eur-sig',
+          name: 'EUR Signal',
+          enabled: true,
+          channel: 'signal',
+          signalTarget: { kind: 'group', groupId: 'group.test' },
+          currencies: ['EUR'],
+          side: 'sell',
+          language: 'EN'
+        },
+        {
           id: 'r-buy-only',
           name: 'Buy Only',
           enabled: true,
@@ -139,7 +150,7 @@ describe('Routing & Parallel Multi-Channel Dispatch', () => {
 
     const sellEur = makeOrder({ fiatCode: 'EUR', kind: 'sell' });
     const matched = matchRoutesForOrder(sellEur, cfg).map((r) => r.id);
-    expect(matched).toEqual(['r-eur-wa', 'r-all-sell-tg']);
+    expect(matched).toEqual(['r-eur-wa', 'r-all-sell-tg', 'r-eur-sig']);
   });
 
   it('fans out in parallel to WhatsApp & Telegram, deduplicates, and auto-deletes when taken', async () => {

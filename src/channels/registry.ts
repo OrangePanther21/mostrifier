@@ -3,6 +3,7 @@ import { AppConfig, ChannelType } from '../config/schema.js';
 import { ChannelStatus, NotificationChannel } from './types.js';
 import { BaileysWhatsAppChannel } from './whatsapp/baileysChannel.js';
 import { TelegramChannel } from './telegram/telegramChannel.js';
+import { SignalChannel } from './signal/signalChannel.js';
 import { logger } from '../utils/logger.js';
 
 const log = logger.child('channels');
@@ -63,6 +64,24 @@ export class ChannelRegistry extends EventEmitter {
         await tg.stop();
       } else if (cfg.channels.telegram.enabled && !cfg.channels.telegram.botToken) {
         await tg.start(); // Sets clear error status
+      }
+    }
+
+    const sig = this.get<SignalChannel>('signal');
+    if (sig) {
+      const prevStatus = sig.getStatus();
+      const { changed } = sig.configure(
+        cfg.channels.signal.enabled,
+        cfg.channels.signal.apiUrl,
+        cfg.channels.signal.phoneNumber
+      );
+
+      if (cfg.channels.signal.enabled) {
+        if (changed || prevStatus.state !== 'connected') {
+          await sig.start();
+        }
+      } else if (prevStatus.state !== 'disabled') {
+        await sig.stop();
       }
     }
   }

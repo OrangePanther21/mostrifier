@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { ChannelRegistry } from './channels/registry.js';
+import { SignalChannel } from './channels/signal/signalChannel.js';
 import { TelegramChannel } from './channels/telegram/telegramChannel.js';
 import { BaileysWhatsAppChannel } from './channels/whatsapp/baileysChannel.js';
 import { AppConfig } from './config/schema.js';
@@ -33,10 +34,11 @@ async function main() {
   if (process.env.MOSTRO_USE_MOCK === 'true') trustedNostrNodes.push('a'.repeat(64));
   priceService.setTrustedNostrNodes(trustedNostrNodes);
 
-  // Channel registry (WhatsApp Baileys + Telegram Grammy in parallel)
+  // Channel registry (WhatsApp Baileys + Telegram Grammy + Signal REST API in parallel)
   const channels = new ChannelRegistry();
   channels.register(new BaileysWhatsAppChannel());
   channels.register(new TelegramChannel());
+  channels.register(new SignalChannel());
 
   // Order monitor (live Nostr or mock)
   const useMock = process.env.MOSTRO_USE_MOCK === 'true';

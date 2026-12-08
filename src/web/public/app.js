@@ -5,6 +5,7 @@ const state = {
   nodes: [],
   orders: [],
   waGroups: [],
+  signalGroups: [],
   selectedCurrenciesInModal: new Set(),
   appInitialized: false,
   sse: null,
@@ -354,6 +355,26 @@ function renderChannelCards(channels) {
       ? `Connected bot: ${tg.accountInfo.username}`
       : tg.detail || '';
   }
+
+  const sig = channels.find((c) => c.id === 'signal');
+  if (sig) {
+    const chip = $('sig-state-chip');
+    chip.className = channelChipClass(sig.state);
+    chip.textContent = sig.state.replace('_', ' ');
+
+    if (sig.accountInfo?.id) {
+      $('sig-account-info').textContent = `Connected Signal account: ${sig.accountInfo.id}`;
+    } else {
+      $('sig-account-info').textContent = sig.detail || '';
+    }
+
+    if (sig.qrDataUrl && sig.state === 'qr_required') {
+      $('sig-qr-img').src = sig.qrDataUrl;
+      $('sig-qr-box').style.display = 'flex';
+    } else {
+      $('sig-qr-box').style.display = 'none';
+    }
+  }
 }
 
 function renderRelayStatuses(relays) {
@@ -391,6 +412,11 @@ function renderConfig() {
   $('tg-token-hint').textContent = cfg.channels.telegram.hasBotToken
     ? 'A bot token is saved. Leave the field empty to keep it.'
     : 'Create a bot with @BotFather and paste its token here.';
+  if (cfg.channels.signal) {
+    $('sig-enabled').checked = Boolean(cfg.channels.signal.enabled);
+    $('sig-api-url').value = cfg.channels.signal.apiUrl || 'http://signal-api:8080';
+    $('sig-phone').value = cfg.channels.signal.phoneNumber || '';
+  }
 
   $('node-monitor-mode').value = cfg.nodeMonitorMode || 'selected';
   const noSelectedNodes = cfg.nodeMonitorMode === 'selected' && (!cfg.selectedNodes || cfg.selectedNodes.length === 0);
@@ -445,9 +471,11 @@ function renderRoutes() {
   const routes = state.config?.routes || [];
   if (routes.length === 0) {
     list.innerHTML =
-      '<div class="empty-state">No routes configured yet. Click "+ Add Route" to send alerts to WhatsApp or Telegram.</div>';
+      '<div class="empty-state">No routes configured yet. Click "+ Add Route" to send alerts to WhatsApp, Telegram, or Signal.</div>';
     return;
   }
+
+  const channelLabel = (ch) => (ch === 'whatsapp' ? 'WhatsApp' : ch === 'telegram' ? 'Telegram' : 'Signal');
 
   list.innerHTML = routes
     .map((r) => {
@@ -456,7 +484,11 @@ function renderRoutes() {
           ? r.whatsappTarget?.kind === 'contact'
             ? `Contact: ${r.whatsappTarget.countryCode || ''} ${r.whatsappTarget.phoneNumber || ''}`
             : `Group: ${r.whatsappTarget?.groupName || r.whatsappTarget?.groupJid || '—'}`
-          : `Chat: ${r.telegramTarget?.chatId || '—'}`;
+          : r.channel === 'signal'
+            ? r.signalTarget?.kind === 'contact'
+              ? `Contact: ${r.signalTarget?.recipient || '—'}`
+              : `Group: ${r.signalTarget?.groupName || r.signalTarget?.groupId || '—'}`
+            : `Chat: ${r.telegramTarget?.chatId || '—'}`;
       const curDesc = r.currencies.length > 0 ? r.currencies.join(', ') : 'ALL currencies';
       return `
         <div class="item-card">
@@ -464,7 +496,7 @@ function renderRoutes() {
             <div class="item-title">
               <span>${escapeHtml(r.name)}</span>
               <span class="chip ${r.enabled ? 'chip-lime' : ''}">${r.enabled ? 'Enabled' : 'Disabled'}</span>
-              <span class="chip">${r.channel === 'whatsapp' ? 'WhatsApp' : 'Telegram'}</span>
+              <span class="chip">${channelLabel(r.channel)}</span>
               <span class="chip">${r.language}</span>
             </div>
             <div class="item-meta">
@@ -625,6 +657,11 @@ async function openRouteModal(route = null) {
   // Telegram fields
   $('rm-tg-chat').value = route?.telegramTarget?.chatId || '';
 
+  // Signal fields
+  $('rm-sig-kind').value = route?.signalTarget?.kind || 'group';
+  $('rm-sig-group-input').value = route?.signalTarget?.groupName || route?.signalTarget?.groupId || '';
+  $('rm-sig-recipient').value = route?.signalTarget?.recipient || '';
+
   // Currencies picker
   state.selectedCurrenciesInModal = new Set(route?.currencies || []);
   renderCurrencyPicker();
@@ -644,6 +681,22 @@ async function openRouteModal(route = null) {
     }
   } catch {
     // ignore if WA not connected
+  }
+
+  // Refresh Signal groups if connected
+  try {
+    state.signalGroups = await api('/api/channels/signal/groups?refresh=true');
+    const sigSel = $('rm-sig-group-select');
+    sigSel.innerHTML =
+      '<option value="">-- Select a Signal group --</option>' +
+      state.signalGroups
+        .map((g) => `<option value="${escapeHtml(g.id)}" data-name="${escapeHtml(g.name)}">${escapeHtml(g.name)} (${g.membersCount})</option>`)
+        .join('');
+    if (route?.signalTarget?.groupId) {
+      sigSel.value = route.signalTarget.groupId;
+    }
+  } catch {
+    // ignore if Signal not connected
   }
 
   $('route-modal').classList.add('open');
@@ -677,10 +730,15 @@ function toggleRouteModalFields() {
   const ch = $('rm-channel').value;
   $('rm-wa-section').style.display = ch === 'whatsapp' ? 'flex' : 'none';
   $('rm-tg-section').style.display = ch === 'telegram' ? 'block' : 'none';
+  $('rm-sig-section').style.display = ch === 'signal' ? 'flex' : 'none';
 
   const waKind = $('rm-wa-kind').value;
   $('rm-wa-group-fields').style.display = waKind === 'group' ? 'grid' : 'none';
   $('rm-wa-contact-fields').style.display = waKind === 'contact' ? 'grid' : 'none';
+
+  const sigKind = $('rm-sig-kind').value;
+  $('rm-sig-group-fields').style.display = sigKind === 'group' ? 'grid' : 'none';
+  $('rm-sig-contact-fields').style.display = sigKind === 'contact' ? 'block' : 'none';
 }
 
 function buildRouteFromModal() {
@@ -720,6 +778,23 @@ function buildRouteFromModal() {
         countryCode: $('rm-wa-cc').value,
         phoneNumber
       };
+    }
+  } else if (channel === 'signal') {
+    const kind = $('rm-sig-kind').value;
+    if (kind === 'group') {
+      const sel = $('rm-sig-group-select');
+      const selectedId = sel.value;
+      const selectedName = sel.selectedOptions[0]?.dataset?.name || '';
+      const manual = $('rm-sig-group-input').value.trim();
+      const looksLikeGroupId = manual.startsWith('group.');
+      const groupId = selectedId || (looksLikeGroupId ? manual : undefined);
+      const groupName = manual && !looksLikeGroupId ? manual : selectedName || undefined;
+      if (!groupId && !groupName) throw new Error('Select a Signal group or enter its name / group ID');
+      route.signalTarget = { kind: 'group', groupId, groupName };
+    } else {
+      const recipient = $('rm-sig-recipient').value.trim();
+      if (!recipient) throw new Error('Enter a Signal recipient phone number, username, or UUID');
+      route.signalTarget = { kind: 'contact', recipient };
     }
   } else {
     const chatId = $('rm-tg-chat').value.trim();
@@ -810,9 +885,20 @@ function initSSE() {
   });
   es.addEventListener('qr', (ev) => {
     const { channel, qrDataUrl } = JSON.parse(ev.data);
-    if (channel === 'whatsapp' && qrDataUrl) {
-      $('wa-qr-img').src = qrDataUrl;
-      $('wa-qr-box').style.display = 'flex';
+    if (channel === 'whatsapp') {
+      if (qrDataUrl) {
+        $('wa-qr-img').src = qrDataUrl;
+        $('wa-qr-box').style.display = 'flex';
+      } else {
+        $('wa-qr-box').style.display = 'none';
+      }
+    } else if (channel === 'signal') {
+      if (qrDataUrl) {
+        $('sig-qr-img').src = qrDataUrl;
+        $('sig-qr-box').style.display = 'flex';
+      } else {
+        $('sig-qr-box').style.display = 'none';
+      }
     }
   });
   es.addEventListener('relays', (ev) => {
@@ -875,6 +961,51 @@ function bindEvents() {
     saveConfigPatch({ channels: { telegram: tgPatch } }, 'Telegram settings saved');
   });
 
+  $('save-sig-btn').addEventListener('click', () => {
+    const signalPatch = {
+      enabled: $('sig-enabled').checked,
+      apiUrl: $('sig-api-url').value.trim() || 'http://signal-api:8080',
+      phoneNumber: $('sig-phone').value.trim()
+    };
+    saveConfigPatch({ channels: { signal: signalPatch } }, 'Signal settings saved');
+  });
+
+  $('sig-link-qr-btn').addEventListener('click', async () => {
+    const btn = $('sig-link-qr-btn');
+    btn.disabled = true;
+    btn.textContent = 'Generating QR...';
+    try {
+      // Ensure channel config is saved & enabled if user toggled it before clicking Link QR
+      const apiUrl = $('sig-api-url').value.trim() || 'http://signal-api:8080';
+      const phoneNumber = $('sig-phone').value.trim();
+      if (
+        !state.config?.channels?.signal?.enabled ||
+        state.config.channels.signal.apiUrl !== apiUrl ||
+        state.config.channels.signal.phoneNumber !== phoneNumber
+      ) {
+        $('sig-enabled').checked = true;
+        await saveConfigPatch(
+          { channels: { signal: { enabled: true, apiUrl, phoneNumber } } },
+          'Signal enabled — requesting QR code...'
+        );
+      }
+      const res = await api('/api/channels/signal/link', {
+        method: 'POST',
+        body: JSON.stringify({ deviceName: 'Mostrifier' })
+      });
+      if (res.qrDataUrl) {
+        $('sig-qr-img').src = res.qrDataUrl;
+        $('sig-qr-box').style.display = 'flex';
+        toast('Scan the Signal QR code in Signal → Linked Devices');
+      }
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Link Device (QR)';
+    }
+  });
+
   // Routes modal
   $('add-route-btn').addEventListener('click', () => openRouteModal(null));
   $('close-route-modal').addEventListener('click', () => $('route-modal').classList.remove('open'));
@@ -883,10 +1014,16 @@ function bindEvents() {
   });
   $('rm-channel').addEventListener('change', toggleRouteModalFields);
   $('rm-wa-kind').addEventListener('change', toggleRouteModalFields);
+  $('rm-sig-kind').addEventListener('change', toggleRouteModalFields);
   $('rm-wa-group-select').addEventListener('change', () => {
     const sel = $('rm-wa-group-select');
     const name = sel.selectedOptions[0]?.dataset?.name;
     if (name) $('rm-wa-group-name').value = name;
+  });
+  $('rm-sig-group-select').addEventListener('change', () => {
+    const sel = $('rm-sig-group-select');
+    const name = sel.selectedOptions[0]?.dataset?.name;
+    if (name) $('rm-sig-group-input').value = name;
   });
 
   $('rm-test-btn').addEventListener('click', async () => {

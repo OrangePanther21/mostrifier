@@ -4,7 +4,7 @@
 
 # Mostrifier
 
-Real-time [Mostro](https://mostro.network) P2P order book notifier over Nostr (NIP-69) with parallel **WhatsApp** and **Telegram** delivery, designed to run lightly alongside a Mostro node on a VPS, on **Umbrel**, or on **Start9 (StartOS)**.
+Real-time [Mostro](https://mostro.network) P2P order book notifier over Nostr (NIP-69) with parallel **WhatsApp**, **Telegram**, and **Signal** delivery, designed to run lightly alongside a Mostro node on a VPS, on **Umbrel**, or on **Start9 (StartOS)**.
 
 ---
 
@@ -15,8 +15,9 @@ Real-time [Mostro](https://mostro.network) P2P order book notifier over Nostr (N
 - **Parallel Multi-Channel Architecture:**
   - **WhatsApp (Baileys):** Free Linked-Device QR authentication over pure WebSocket — **no Chromium/Puppeteer**, **no paid WhatsApp Business API**, ~50 MB RAM footprint. Supports groups (with live group picker), contacts, delete-for-everyone, and message pinning.
   - **Telegram (grammY):** Supports channels, groups, and direct chats with inline **Buy/Sell on Mostro** deep-link buttons, auto-deletion, and pinning.
-  - **Extensible Interface:** Clean `NotificationChannel` contract so Signal (`signal-cli-rest-api`) or Nostr DMs can be added without modifying routing or Nostr core logic.
-- **Per-Channel / Per-Currency Routing:** Route specific currencies, Mostro nodes, order sides (`buy`/`sell`/`all`), languages (`EN`/`ES`), and customizable `mostro:` order deep links to different WhatsApp groups and Telegram channels in parallel.
+  - **Signal (`signal-cli-rest-api`):** End-to-end encrypted alerts to Signal groups (with live group picker) and contacts, in-app Linked-Device QR pairing, and automatic remote-delete for inactive orders. Runs as an opt-in Docker Compose sidecar (`--profile signal`) on VPS or connects to any existing `signal-cli-rest-api` instance.
+  - **Extensible Interface:** Clean `NotificationChannel` contract so additional channels (e.g., Nostr DMs) can be added without modifying routing or Nostr core logic.
+- **Per-Channel / Per-Currency Routing:** Route specific currencies, Mostro nodes, order sides (`buy`/`sell`/`all`), languages (`EN`/`ES`), and customizable `mostro:` order deep links to different WhatsApp groups, Telegram channels, and Signal groups/contacts in parallel.
 - **Auto-Delete Inactive Orders:** Automatically deletes order messages across every channel where they were posted as soon as an order is taken, canceled, or expired (preserves messages if relays are temporarily unreachable).
 - **Daily Summary Reports:** Timezone-aware scheduled reports filtered to your selected nodes, with BTC prices (from explicitly selected Mostro `kind: 30078` publishers with Yadio fallback), 24h price movement, top currencies by 24h volume (default cap 3, configurable), average premiums, Mostro node health, and configurable closing messages.
 - **Mostro-Aligned Web UI:** Dark-first interface matching the official Mostro App & `mostro.network` design language (`#12161F` / `#1A2030` / `#92D64F` lime accent, Outfit/Manrope/JetBrains Mono fonts) with a dark/light theme toggle.
@@ -54,6 +55,18 @@ Runs as a separate non-root container (`< 256 MB` RAM) alongside `mostrod` with 
    ```
 
 To update later, deliberately replace `MOSTRIFIER_IMAGE` with the new reviewed release digest, then run `docker compose pull && docker compose up -d`. SQLite and the WhatsApp linked-device session persist in `./data`.
+
+#### Optional: Enable Signal on VPS (`--profile signal`)
+
+`deploy/vps/docker-compose.yml` includes an opt-in `signal-api` sidecar (`bbernhard/signal-cli-rest-api` in `json-rpc` mode) on the internal Docker network with no public ports:
+
+```bash
+sudo install -d -m 700 -o 1000 -g 1000 signal-data
+docker compose --profile signal pull
+docker compose --profile signal up -d
+```
+
+Then open **Channels → Signal** in the Web UI (keep the default URL `http://signal-api:8080`), enable Signal, and click **Link Device (QR)** to pair from **Signal → Settings → Linked Devices**. When Signal expires old clients, bump `SIGNAL_API_IMAGE` in `.env` and run `docker compose --profile signal pull && docker compose --profile signal up -d`.
 
 Open the private SSH tunnel:
 
@@ -127,7 +140,8 @@ src/
 │   ├── types.ts                 # Unified NotificationChannel interface
 │   ├── registry.ts              # Parallel channel lifecycle manager
 │   ├── whatsapp/baileysChannel.ts
-│   └── telegram/telegramChannel.ts
+│   ├── telegram/telegramChannel.ts
+│   └── signal/signalChannel.ts
 ├── scheduler/dailySummary.ts    # Timezone-aware daily summary scheduler
 └── web/                         # Authenticated Express REST + bounded SSE & Mostro-styled Web UI
 ```

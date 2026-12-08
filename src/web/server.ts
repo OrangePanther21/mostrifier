@@ -5,6 +5,7 @@ import { z } from 'zod';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { ChannelRegistry } from '../channels/registry.js';
+import { SignalChannel } from '../channels/signal/signalChannel.js';
 import { BaileysWhatsAppChannel } from '../channels/whatsapp/baileysChannel.js';
 import {
   AppConfig,
@@ -202,6 +203,11 @@ export class WebServer {
         telegram: {
           enabled: cfg.channels.telegram.enabled,
           hasBotToken: Boolean(cfg.channels.telegram.botToken)
+        },
+        signal: {
+          enabled: cfg.channels.signal.enabled,
+          apiUrl: cfg.channels.signal.apiUrl,
+          phoneNumber: cfg.channels.signal.phoneNumber
         }
       }
     };
@@ -383,6 +389,7 @@ export class WebServer {
           channels?: {
             whatsapp?: { enabled?: boolean };
             telegram?: { enabled?: boolean; botToken?: string };
+            signal?: { enabled?: boolean; apiUrl?: string; phoneNumber?: string };
           };
         };
 
@@ -544,6 +551,45 @@ export class WebServer {
         }
         await wa.logout();
         res.json({ success: true, message: 'WhatsApp session cleared. Scan the new QR code.' });
+      })
+    );
+
+    // Signal-specific endpoints
+    this.app.get(
+      '/api/channels/signal/groups',
+      this.security.expensiveRateLimit,
+      asyncHandler(async (req, res) => {
+        const sig = this.deps.channels.get<SignalChannel>('signal');
+        if (!sig || !sig.isReady()) {
+          res.json([]);
+          return;
+        }
+        const force = req.query.refresh === 'true';
+        const groups = await sig.listGroups(force);
+        res.json(groups);
+      })
+    );
+
+    this.app.post(
+      '/api/channels/signal/link',
+      this.security.expensiveRateLimit,
+      asyncHandler(async (req, res) => {
+        const sig = this.deps.channels.get<SignalChannel>('signal');
+        if (!sig) {
+          res.status(404).json({ error: 'Signal channel not registered' });
+          return;
+        }
+        const deviceName =
+          typeof req.body?.deviceName === 'string' && req.body.deviceName.trim()
+            ? req.body.deviceName.trim()
+            : 'Mostrifier';
+        try {
+          const qrDataUrl = await sig.requestLinkQr(deviceName);
+          res.json({ success: true, qrDataUrl });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          res.status(400).json({ error: message });
+        }
       })
     );
 

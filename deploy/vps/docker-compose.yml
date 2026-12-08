@@ -12,6 +12,11 @@
 #   WEB_AUTH_TOKEN=<a unique token generated with: openssl rand -hex 32>
 # A release tag is also accepted for MOSTRIFIER_IMAGE, but an immutable digest is preferred.
 #
+# Optional Signal sidecar (disabled by default; enable with `--profile signal`):
+#   sudo install -d -m 700 -o 1000 -g 1000 signal-data
+#   docker compose --profile signal pull && docker compose --profile signal up -d
+#   Then enable Signal in the Web UI (API URL defaults to http://signal-api:8080) and click "Link Device (QR)".
+#
 # Updating on VPS (preserves ./data including SQLite & WhatsApp session):
 #   docker compose pull && docker compose up -d
 
@@ -55,3 +60,28 @@ services:
       ORDER_LINK_TEMPLATE: ${ORDER_LINK_TEMPLATE:-https://mostro.network/app/#/order_link?link={mostroLink}}
       WHATSAPP_ENABLED: ${WHATSAPP_ENABLED:-true}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      SIGNAL_ENABLED: ${SIGNAL_ENABLED:-false}
+      SIGNAL_API_URL: ${SIGNAL_API_URL:-http://signal-api:8080}
+      SIGNAL_PHONE_NUMBER: ${SIGNAL_PHONE_NUMBER:-}
+
+  signal-api:
+    profiles: ["signal"]
+    image: "${SIGNAL_API_IMAGE:-bbernhard/signal-cli-rest-api:0.102}"
+    container_name: mostrifier-signal-api
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cpus: 0.50
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # No host port published: reachable only by Mostrifier over the internal Compose network.
+    volumes:
+      - ./signal-data:/home/.local/share/signal-cli:rw
+    environment:
+      MODE: json-rpc
+      SIGNAL_CLI_UID: "1000"
+      SIGNAL_CLI_GID: "1000"

@@ -479,6 +479,54 @@ describe('Web Server API Integration', () => {
     }
   });
 
+  it('updates Signal channel config via PATCH /api/config and exposes Signal API endpoints', async () => {
+    const patchRes = await apiFetch('/api/config', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        channels: {
+          signal: {
+            enabled: true,
+            apiUrl: 'http://signal-api:8080',
+            phoneNumber: '+595981123456'
+          }
+        }
+      })
+    });
+    expect(patchRes.status).toBe(200);
+    const patched = await patchRes.json();
+    expect(patched.config.channels.signal).toEqual({
+      enabled: true,
+      apiUrl: 'http://signal-api:8080',
+      phoneNumber: '+595981123456'
+    });
+
+    const badUrlRes = await apiFetch('/api/config', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        channels: {
+          signal: {
+            enabled: true,
+            apiUrl: 'ftp://bad-scheme:8080'
+          }
+        }
+      })
+    });
+    expect(badUrlRes.status).toBe(400);
+
+    const groupsRes = await apiFetch('/api/channels/signal/groups');
+    expect(groupsRes.status).toBe(200);
+    expect(await groupsRes.json()).toEqual([]);
+
+    const linkRes = await apiFetch('/api/channels/signal/link', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceName: 'Mostrifier' })
+    });
+    expect(linkRes.status).toBe(404);
+  });
+
   it('bounds shutdown when an HTTP handler is stuck', async () => {
     vi.spyOn(monitor, 'reconcileNow').mockImplementation(() => new Promise<void>(() => {}));
     const request = apiFetch('/api/reconcile', {

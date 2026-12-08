@@ -310,13 +310,59 @@
             </div>
           </div>
 
+          <!-- Signal Card -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Signal (signal-cli-rest-api)</h2>
+                <p class="card-subtitle">End-to-end encrypted alerts via linked Signal device or sidecar container</p>
+              </div>
+              <span class="chip" id="sig-state-chip">Disabled</span>
+            </div>
+
+            <div class="switch-row" style="margin-bottom: 14px;">
+              <span class="switch-label">Enable Signal Channel</span>
+              <label class="switch">
+                <input type="checkbox" id="sig-enabled">
+                <span class="slider"></span>
+              </label>
+            </div>
+
+            <div class="form-grid" style="margin-bottom: 14px;">
+              <div class="form-group">
+                <label for="sig-api-url">Signal REST API URL</label>
+                <input type="text" id="sig-api-url" class="mono" placeholder="http://signal-api:8080">
+                <span class="form-hint">Default <code>http://signal-api:8080</code> matches the VPS Compose <code>--profile signal</code> sidecar.</span>
+              </div>
+              <div class="form-group">
+                <label for="sig-phone">Linked Account Phone Number (optional)</label>
+                <input type="text" id="sig-phone" class="mono" placeholder="+595981123456">
+                <span class="form-hint">Leave blank to auto-detect the linked Signal account.</span>
+              </div>
+            </div>
+
+            <div id="sig-account-info" class="form-hint" style="margin-bottom: 12px;"></div>
+
+            <div class="qr-box" id="sig-qr-box" style="display: none;">
+              <p style="font-size: 0.86rem; color: var(--text-muted); text-align: center;">
+                Open Signal → <strong>Settings</strong> → <strong>Linked Devices</strong> → <strong>Link New Device</strong> and scan:
+              </p>
+              <img id="sig-qr-img" src="" alt="Signal Link QR Code">
+            </div>
+
+            <div style="display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap;">
+              <button class="btn btn-primary btn-sm" id="save-sig-btn">Save &amp; Connect Signal</button>
+              <button class="btn btn-secondary btn-sm" id="sig-link-qr-btn">Link Device (QR)</button>
+            </div>
+          </div>
+
           <div class="card">
             <div class="card-header">
               <div>
                 <h2 class="card-title">Extensible Multi-Channel Architecture</h2>
-                <p class="card-subtitle">WhatsApp and Telegram run in parallel today; Signal &amp; Nostr DM adapters plug into the same NotificationChannel interface.</p>
+                <p class="card-subtitle">WhatsApp, Telegram, and Signal run in parallel; additional adapters like Nostr DM plug into the same NotificationChannel interface.</p>
               </div>
-              <span class="chip chip-yellow">Signal / Nostr DM Ready</span>
+              <span class="chip chip-lime">3 Channels Built-In</span>
             </div>
           </div>
         </section>
@@ -327,12 +373,12 @@
             <div class="card-header">
               <div>
                 <h2 class="card-title">Notification Routes</h2>
-                <p class="card-subtitle">Route specific currencies, Mostro nodes, or buy/sell sides to any WhatsApp group/contact or Telegram channel in parallel.</p>
+                <p class="card-subtitle">Route specific currencies, Mostro nodes, or buy/sell sides to any WhatsApp group/contact, Telegram channel, or Signal group/contact in parallel.</p>
               </div>
               <button class="btn btn-primary btn-sm" id="add-route-btn">+ Add Route</button>
             </div>
             <div class="list-stack" id="routes-list">
-              <div class="empty-state">No routes configured yet. Click "+ Add Route" to send alerts to WhatsApp or Telegram.</div>
+              <div class="empty-state">No routes configured yet. Click "+ Add Route" to send alerts to WhatsApp, Telegram, or Signal.</div>
             </div>
           </div>
         </section>
@@ -621,6 +667,7 @@
           <select id="rm-channel">
             <option value="whatsapp">WhatsApp</option>
             <option value="telegram">Telegram</option>
+            <option value="signal">Signal</option>
           </select>
         </div>
       </div>
@@ -666,6 +713,37 @@
           <label for="rm-tg-chat">Telegram Channel / Group / Chat ID</label>
           <input type="text" id="rm-tg-chat" class="mono" placeholder="@mychannel or -1001234567890">
           <span class="form-hint">Add your bot as admin with Post &amp; Delete rights for channels/groups.</span>
+        </div>
+      </div>
+
+      <!-- Signal target fields -->
+      <div id="rm-sig-section" class="list-stack" style="display: none;">
+        <div class="form-group">
+          <label for="rm-sig-kind">Signal Destination Type</label>
+          <select id="rm-sig-kind">
+            <option value="group">Signal Group</option>
+            <option value="contact">Signal Contact</option>
+          </select>
+        </div>
+
+        <div id="rm-sig-group-fields" class="form-grid">
+          <div class="form-group">
+            <label for="rm-sig-group-select">Select Connected Group</label>
+            <select id="rm-sig-group-select">
+              <option value="">-- Enter manually or connect Signal --</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="rm-sig-group-input">Or Group Name / Group ID</label>
+            <input type="text" id="rm-sig-group-input" placeholder="group.... or exact group name">
+          </div>
+        </div>
+
+        <div id="rm-sig-contact-fields" style="display: none;">
+          <div class="form-group">
+            <label for="rm-sig-recipient">Recipient Phone (E.164), Username, or UUID</label>
+            <input type="text" id="rm-sig-recipient" class="mono" placeholder="+595981123456 or username.01">
+          </div>
         </div>
       </div>
 

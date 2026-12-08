@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const ChannelTypeSchema = z.enum(['whatsapp', 'telegram']);
+export const ChannelTypeSchema = z.enum(['whatsapp', 'telegram', 'signal']);
 export type ChannelType = z.infer<typeof ChannelTypeSchema>;
 
 export const LanguageSchema = z.enum(['EN', 'ES']);
@@ -35,6 +35,30 @@ export const TelegramTargetSchema = z.object({
   chatId: z.string().trim().min(1).max(128)
 });
 
+export const SignalTargetSchema = z.object({
+  kind: z.enum(['group', 'contact']),
+  groupId: z.string().trim().max(320).optional(),
+  groupName: z.string().trim().max(200).optional(),
+  recipient: z.string().trim().max(128).optional()
+});
+
+const SignalApiUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine(
+    (value) => {
+      if (value === '') return true;
+      try {
+        const parsed = new URL(value);
+        return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+      } catch {
+        return false;
+      }
+    },
+    { message: 'Signal API URL must be a valid http:// or https:// URL' }
+  );
+
 export const RouteRuleSchema = z.object({
   id: z.string().trim().min(1).max(128),
   name: z.string().trim().min(1).max(200),
@@ -42,6 +66,7 @@ export const RouteRuleSchema = z.object({
   channel: ChannelTypeSchema,
   whatsappTarget: WhatsAppTargetSchema.optional(),
   telegramTarget: TelegramTargetSchema.optional(),
+  signalTarget: SignalTargetSchema.optional(),
   /** Empty array = all currencies */
   currencies: z.array(CurrencyCodeSchema).max(50).default([]),
   /** Empty array = all monitored nodes (values are hex pubkeys or npubs) */
@@ -120,11 +145,19 @@ export const AppConfigSchema = z.object({
           enabled: z.boolean().default(false),
           botToken: z.string().max(256).default('')
         })
-        .default({ enabled: false, botToken: '' })
+        .default({ enabled: false, botToken: '' }),
+      signal: z
+        .object({
+          enabled: z.boolean().default(false),
+          apiUrl: SignalApiUrlSchema.default('http://signal-api:8080'),
+          phoneNumber: z.string().trim().max(32).default('')
+        })
+        .default({ enabled: false, apiUrl: 'http://signal-api:8080', phoneNumber: '' })
     })
     .default({
       whatsapp: { enabled: true },
-      telegram: { enabled: false, botToken: '' }
+      telegram: { enabled: false, botToken: '' },
+      signal: { enabled: false, apiUrl: 'http://signal-api:8080', phoneNumber: '' }
     }),
   routes: z.array(RouteRuleSchema).max(100).default([]),
   dailySummary: DailySummaryConfigSchema.default({

@@ -70,6 +70,11 @@ export class ConfigStore extends EventEmitter {
 
     const telegramToken = process.env.TELEGRAM_BOT_TOKEN || '';
     const whatsappEnabled = process.env.WHATSAPP_ENABLED !== 'false';
+    const signalApiUrl = (process.env.SIGNAL_API_URL || 'http://signal-api:8080').trim();
+    const signalPhoneNumber = (process.env.SIGNAL_PHONE_NUMBER || '').trim();
+    const signalEnabled =
+      process.env.SIGNAL_ENABLED === 'true' ||
+      (process.env.SIGNAL_ENABLED !== 'false' && Boolean(signalPhoneNumber));
 
     return AppConfigSchema.parse({
       botEnabled: process.env.BOT_ENABLED === 'true',
@@ -85,6 +90,11 @@ export class ConfigStore extends EventEmitter {
         telegram: {
           enabled: Boolean(telegramToken),
           botToken: telegramToken
+        },
+        signal: {
+          enabled: signalEnabled,
+          apiUrl: signalApiUrl,
+          phoneNumber: signalPhoneNumber
         }
       },
       routes: [],
@@ -137,7 +147,8 @@ export class ConfigStore extends EventEmitter {
       channels: patch.channels
         ? {
             whatsapp: { ...this.config.channels.whatsapp, ...patch.channels.whatsapp },
-            telegram: { ...this.config.channels.telegram, ...patch.channels.telegram }
+            telegram: { ...this.config.channels.telegram, ...patch.channels.telegram },
+            signal: { ...this.config.channels.signal, ...patch.channels.signal }
           }
         : this.config.channels,
       dailySummary: patch.dailySummary

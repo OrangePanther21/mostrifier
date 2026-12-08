@@ -20,6 +20,7 @@ export function matchRoutesForOrder(order: MostroOrder, config: AppConfig): Rout
     // Channel must be enabled globally
     if (route.channel === 'whatsapp' && !config.channels.whatsapp.enabled) return false;
     if (route.channel === 'telegram' && !config.channels.telegram.enabled) return false;
+    if (route.channel === 'signal' && !config.channels.signal.enabled) return false;
 
     // Side filter
     if (route.side !== 'all' && route.side !== order.kind) return false;
