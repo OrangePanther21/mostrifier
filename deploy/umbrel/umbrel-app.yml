@@ -2,16 +2,17 @@ manifestVersion: 1
 id: mostrifier
 category: finance
 name: Mostrifier
-version: "1.1.1"
-tagline: Real-time WhatsApp & Telegram alerts for Mostro P2P orders
+version: "1.2.0"
+tagline: Real-time WhatsApp, Telegram & Signal alerts for Mostro P2P orders
 description: >-
   Monitor Mostro P2P order books over Nostr (NIP-69)
-  and receive instant alerts on WhatsApp and Telegram in parallel.
+  and receive instant alerts on WhatsApp, Telegram, and Signal in parallel.
 
   Features:
   - Live Nostr subscriptions (kind 38383) with periodic reconciliation
   - Multi-node Mostro discovery (kind 38385/0) + pin custom node npubs
-  - Parallel WhatsApp (lightweight Baileys, zero Chromium) & Telegram channels
+  - Parallel WhatsApp (lightweight Baileys, zero Chromium), Telegram & Signal channels
+  - Optional fail-closed outbound Tor (SOCKS5H) proxy routing (including .onion relays)
   - Per-channel, per-currency, and buy/sell routing rules
   - Auto-delete notifications when orders are taken, canceled, or expired
   - Scheduled daily summary reports with BTC prices (kind 30078 / Yadio), 24h volume, and node health
@@ -39,9 +40,9 @@ permissions: []
 submitter: Orange Panther
 submission: https://github.com/getumbrel/umbrel-apps
 releaseNotes: >-
-  Version 1.1.1 - Node Discovery UX & Relay Diagnostics
+  Version 1.2.0 - Signal Channel, Outbound Tor SOCKS5H Proxy & Security Hardening
 
-  - Keep public Mostro node discovery (kind 38385) active on startup while keeping order monitoring fail-closed to selected nodes
-  - Surface non-101 HTTP relay handshake errors (e.g. HTTP 503) immediately instead of waiting for handshake timeout
-  - Add clear onboarding banners when no nodes are selected and sort selected nodes first
-  - Make WEB_AUTH_TOKEN optional in VPS Docker Compose to support first-run Web UI password setup by default
+  - Add Signal notification channel via signal-cli-rest-api with QR device linking, live group picker, and automatic remote-delete
+  - Add fail-closed outbound Tor SOCKS5H proxy support for Nostr (.onion relays supported), Yadio prices, Telegram, and optional WhatsApp
+  - Harden authentication, session revocation (persisted in SQLite), order-link validation, NIP-65 relay isolation, and pending-order retention
+  - Improve Channel & Settings Web UI with dirty-state Save buttons and cleaner link/unlink controls
