@@ -196,4 +196,56 @@ describe('SignalChannel', () => {
     await registry.syncWithConfig(disabledCfg);
     expect(signal.getStatus().state).toBe('disabled');
   });
+
+  it('enforces streaming body timeout and byte ceiling on Signal API responses', async () => {
+    // 1. Stalled response body must time out instead of hanging after headers arrive
+    const stalledFetch = vi.fn(async (_input: string | URL, init?: RequestInit) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => {
+            controller.error(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          });
+        }
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    });
+
+    const slowChannel = new SignalChannel({
+      fetchImpl: stalledFetch as unknown as typeof fetch,
+      requestTimeoutMs: 40
+    });
+    slowChannel.configure(true, 'http://signal-api:8080', '');
+    await slowChannel.start();
+    expect(slowChannel.getStatus().state).toBe('error');
+    expect(slowChannel.getStatus().detail).toMatch(/timed out/i);
+
+    // 2. Oversized QR response body must be aborted before buffering unbounded memory
+    const oversizedFetch = vi.fn(async (input: string | URL) => {
+      const url = String(input);
+      if (url.endsWith('/v1/accounts')) {
+        return jsonResponse([]);
+      }
+      const chunk = new Uint8Array(256 * 1024);
+      let count = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          count++;
+          if (count <= 5) controller.enqueue(chunk);
+          else controller.close();
+        }
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'image/png' }
+      });
+    });
+
+    const bigChannel = new SignalChannel({ fetchImpl: oversizedFetch as unknown as typeof fetch });
+    bigChannel.configure(true, 'http://signal-api:8080', '');
+    await bigChannel.start();
+    await expect(bigChannel.requestLinkQr('Mostrifier')).rejects.toThrow(/byte limit/i);
+  });
 });

@@ -115,12 +115,30 @@ export function isValidMostroSource(source: string | undefined, order: MostroOrd
   try {
     const parsed = new URL(source);
     if (parsed.protocol !== 'mostro:') return false;
-    // `mostro:<id>?...` puts the id in pathname with empty host (not `mostro://<id>`)
-    if (parsed.host || parsed.pathname !== order.orderId) return false;
+    // Reject fragments, credentials, or authority forms like `mostro://<id>`
+    if (parsed.host || parsed.hash || parsed.username || parsed.password) return false;
+    if (parsed.pathname !== order.orderId) return false;
+    // Only permit known query parameters (`relays`, `mostro`) so attackers cannot smuggle extra params
+    for (const key of parsed.searchParams.keys()) {
+      if (key !== 'relays' && key !== 'mostro') return false;
+    }
     const mostroParams = parsed.searchParams.getAll('mostro').map((v) => v.toLowerCase());
     return mostroParams.length === 1 && mostroParams[0] === order.nodePubkey.toLowerCase();
   } catch {
     return false;
+  }
+}
+
+function sanitizeMostroLinkRelay(raw: string): string | null {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'wss:' && parsed.protocol !== 'ws:') return null;
+    if (parsed.username || parsed.password || parsed.search || parsed.hash || !parsed.hostname) return null;
+    const normalized = parsed.toString().replace(/\/$/, '');
+    if (/[?,&#\s]/.test(normalized)) return null;
+    return normalized;
+  } catch {
+    return null;
   }
 }
 
@@ -135,8 +153,12 @@ export function buildMostroReference(
   if (isValidMostroSource(order.source, order)) {
     return order.source!;
   }
-  const relayParam = relays.filter(Boolean).join(',');
-  return `mostro:${order.orderId}?relays=${relayParam}&mostro=${order.nodePubkey}`;
+  const safeOrderId = encodeURIComponent(order.orderId);
+  const safeRelays = relays
+    .map((r) => sanitizeMostroLinkRelay(r))
+    .filter((r): r is string => Boolean(r));
+  const relayParam = safeRelays.join(',');
+  return `mostro:${safeOrderId}?relays=${relayParam}&mostro=${encodeURIComponent(order.nodePubkey)}`;
 }
 
 export const DEFAULT_ORDER_LINK_TEMPLATE = 'https://mostro.network/app/#/order_link?link={mostroLink}';

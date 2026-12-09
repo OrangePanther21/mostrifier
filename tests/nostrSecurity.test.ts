@@ -81,6 +81,10 @@ describe('Nostr event security boundaries', () => {
       ['y', 'mostro'], ['z', 'order']
     ]))).toBeNull();
     expect(parseOrderEvent(signedEvent(MOSTRO_KINDS.ORDER, [
+      ['d', 'bad?mostro=attacker#frag'], ['k', 'buy'], ['f', 'USD'], ['s', 'pending'],
+      ['y', 'mostro'], ['z', 'order']
+    ]))).toBeNull();
+    expect(parseOrderEvent(signedEvent(MOSTRO_KINDS.ORDER, [
       ['d', 'bad-mint'], ['k', 'buy'], ['f', 'USD'], ['s', 'pending'],
       ['y', 'mostro'], ['z', 'order'], ['cashu_mint_url', 'javascript:alert(1)']
     ]))).toBeNull();

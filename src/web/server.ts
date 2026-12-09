@@ -96,6 +96,8 @@ export interface WebServerDeps {
 interface SSEClient {
   response: Response;
   ip: string;
+  sessionId: string | null;
+  expiresAt: number | null;
   keepAlive: NodeJS.Timeout;
 }
 
@@ -139,6 +141,16 @@ export class WebServer {
     this.app.use(this.security.mutationGuard);
     this.app.use('/api', (req, res, next) => {
       if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+        // Keep public auth endpoints on their own rate-limit bucket so unauthenticated
+        // login floods behind a shared reverse proxy cannot exhaust authenticated API mutations.
+        if (
+          req.path === '/auth/login' ||
+          req.path === '/auth/setup' ||
+          req.path === '/auth/logout'
+        ) {
+          this.security.authMutationRateLimit(req, res, next);
+          return;
+        }
         this.security.mutationRateLimit(req, res, next);
         return;
       }
@@ -161,7 +173,25 @@ export class WebServer {
     }
   }
 
+  private closeSSEClientsForSession(sessionId: string): void {
+    for (const [res, client] of Array.from(this.sseClients.entries())) {
+      if (client.sessionId === sessionId) {
+        this.closeSSEClient(res);
+      }
+    }
+  }
+
   private writeSSE(res: Response, payload: string): boolean {
+    const client = this.sseClients.get(res);
+    if (!client) return false;
+    if (client.expiresAt !== null && client.expiresAt <= Date.now()) {
+      this.closeSSEClient(res);
+      return false;
+    }
+    if (client.sessionId && this.authStore.isSessionRevoked(client.sessionId)) {
+      this.closeSSEClient(res);
+      return false;
+    }
     try {
       if (res.write(payload)) return true;
     } catch {
@@ -224,8 +254,10 @@ export class WebServer {
     // Session authentication endpoints (used by the Web UI setup & login screen)
     this.app.get('/api/auth/session', (req: Request, res: Response) => {
       const info = this.authStore.getInfo();
+      // Only check the HMAC session cookie here — never evaluate Basic auth passwords
+      // on this unauthenticated endpoint, which would create an unthrottled password oracle.
       res.json({
-        authenticated: this.security.isAuthenticated(req),
+        authenticated: this.security.hasValidSessionCookie(req),
         setupRequired: info.setupRequired,
         canChangePassword: info.canChangePassword,
         authSource: info.source,
@@ -233,115 +265,138 @@ export class WebServer {
       });
     });
 
-    this.app.post('/api/auth/setup', (req: Request, res: Response) => {
-      if (!this.authStore.isSetupRequired()) {
-        res.status(409).json({ error: 'Admin password has already been configured' });
-        return;
-      }
+    this.app.post(
+      '/api/auth/setup',
+      asyncHandler(async (req: Request, res: Response) => {
+        if (!this.authStore.isSetupRequired()) {
+          res.status(409).json({ error: 'Admin password has already been configured' });
+          return;
+        }
 
-      const password = typeof req.body?.password === 'string' ? req.body.password : '';
-      const confirmPassword =
-        typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : undefined;
+        const password = typeof req.body?.password === 'string' ? req.body.password : '';
+        const confirmPassword =
+          typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : undefined;
 
-      if (confirmPassword !== undefined && password !== confirmPassword) {
-        res.status(400).json({ error: 'Passwords do not match' });
-        return;
-      }
+        if (confirmPassword !== undefined && password !== confirmPassword) {
+          res.status(400).json({ error: 'Passwords do not match' });
+          return;
+        }
 
-      try {
-        this.authStore.setupInitialPassword(password);
-      } catch (err) {
-        res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid password' });
-        return;
-      }
+        try {
+          await this.authStore.setupInitialPassword(password);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Invalid password';
+          res.status(message === 'Admin password has already been configured' ? 409 : 400).json({ error: message });
+          return;
+        }
 
-      this.security.clearRevokedSessions();
-      this.security.issueSessionCookie(req, res);
-      res.json({
-        authenticated: true,
-        setupRequired: false,
-        canChangePassword: this.authStore.canChangePassword()
-      });
-    });
-
-    this.app.post('/api/auth/login', (req: Request, res: Response) => {
-      if (this.authStore.isSetupRequired()) {
-        res.status(409).json({ error: 'Initial password setup is required first' });
-        return;
-      }
-
-      const candidate =
-        typeof req.body?.password === 'string'
-          ? req.body.password
-          : typeof req.body?.token === 'string'
-            ? req.body.token
-            : '';
-
-      if (!candidate || !this.security.verifyPassword(candidate)) {
-        this.security.authFailureLimit(req, res, () => {
-          res.status(401).json({ error: 'Incorrect password' });
+        this.security.clearRevokedSessions();
+        this.security.issueSessionCookie(req, res);
+        res.json({
+          authenticated: true,
+          setupRequired: false,
+          canChangePassword: this.authStore.canChangePassword()
         });
-        return;
-      }
+      })
+    );
 
-      this.security.issueSessionCookie(req, res);
-      res.json({
-        authenticated: true,
-        canChangePassword: this.authStore.canChangePassword()
-      });
-    });
+    this.app.post(
+      '/api/auth/login',
+      asyncHandler(async (req: Request, res: Response) => {
+        if (this.authStore.isSetupRequired()) {
+          res.status(409).json({ error: 'Initial password setup is required first' });
+          return;
+        }
+
+        // Enforce lockout BEFORE verifying the password (prevents scrypt CPU DoS and
+        // ensures a valid credential cannot bypass an active brute-force lockout).
+        if (!this.security.checkAuthNotRateLimited(req, res)) {
+          return;
+        }
+
+        const candidate =
+          typeof req.body?.password === 'string'
+            ? req.body.password
+            : typeof req.body?.token === 'string'
+              ? req.body.token
+              : '';
+
+        if (!candidate || !(await this.security.verifyPassword(candidate))) {
+          if (!this.security.recordAuthFailure(req, res)) {
+            res.status(401).json({ error: 'Incorrect password' });
+          }
+          return;
+        }
+
+        this.security.issueSessionCookie(req, res);
+        res.json({
+          authenticated: true,
+          canChangePassword: this.authStore.canChangePassword()
+        });
+      })
+    );
 
     this.app.post('/api/auth/logout', (req: Request, res: Response) => {
-      this.security.clearSessionCookie(req, res);
+      const revokedSessionId = this.security.clearSessionCookie(req, res);
+      if (revokedSessionId) {
+        this.closeSSEClientsForSession(revokedSessionId);
+      }
       res.json({ authenticated: false });
     });
 
     // Change password (requires authenticated session; only available when password is stored in SQLite)
-    this.app.post('/api/auth/password', (req: Request, res: Response) => {
-      if (!this.authStore.canChangePassword()) {
-        res.status(403).json({
-          error: 'Password is managed by the WEB_AUTH_TOKEN environment variable and cannot be changed in the UI'
-        });
-        return;
-      }
-
-      const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
-      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
-      const confirmPassword =
-        typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : undefined;
-
-      if (!currentPassword || !newPassword) {
-        res.status(400).json({ error: 'Current password and new password are required' });
-        return;
-      }
-
-      if (confirmPassword !== undefined && newPassword !== confirmPassword) {
-        res.status(400).json({ error: 'New passwords do not match' });
-        return;
-      }
-
-      try {
-        this.authStore.changePassword(currentPassword, newPassword);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : 'Unable to update password';
-        if (message === 'Current password is incorrect') {
-          this.security.authFailureLimit(req, res, () => {
-            res.status(401).json({ error: message });
+    this.app.post(
+      '/api/auth/password',
+      asyncHandler(async (req: Request, res: Response) => {
+        if (!this.authStore.canChangePassword()) {
+          res.status(403).json({
+            error: 'Password is managed by the WEB_AUTH_TOKEN environment variable and cannot be changed in the UI'
           });
           return;
         }
-        res.status(400).json({ error: message });
-        return;
-      }
 
-      // Close existing SSE streams and rotate the caller's session cookie so other devices are signed out
-      for (const clientRes of Array.from(this.sseClients.keys())) {
-        this.closeSSEClient(clientRes);
-      }
-      this.security.clearRevokedSessions();
-      this.security.issueSessionCookie(req, res);
-      res.json({ success: true, message: 'Password updated. Other sessions have been signed out.' });
-    });
+        if (!this.security.checkAuthNotRateLimited(req, res)) {
+          return;
+        }
+
+        const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+        const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+        const confirmPassword =
+          typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : undefined;
+
+        if (!currentPassword || !newPassword) {
+          res.status(400).json({ error: 'Current password and new password are required' });
+          return;
+        }
+
+        if (confirmPassword !== undefined && newPassword !== confirmPassword) {
+          res.status(400).json({ error: 'New passwords do not match' });
+          return;
+        }
+
+        try {
+          await this.authStore.changePassword(currentPassword, newPassword);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : 'Unable to update password';
+          if (message === 'Current password is incorrect') {
+            if (!this.security.recordAuthFailure(req, res)) {
+              res.status(401).json({ error: message });
+            }
+            return;
+          }
+          res.status(400).json({ error: message });
+          return;
+        }
+
+        // Close existing SSE streams and rotate the caller's session cookie so other devices are signed out
+        for (const clientRes of Array.from(this.sseClients.keys())) {
+          this.closeSSEClient(clientRes);
+        }
+        this.security.clearRevokedSessions();
+        this.security.issueSessionCookie(req, res);
+        res.json({ success: true, message: 'Password updated. Other sessions have been signed out.' });
+      })
+    );
 
     // Overview status
     this.app.get('/api/status', (_req: Request, res: Response) => {
@@ -434,13 +489,18 @@ export class WebServer {
             return;
           }
           body.relays = Array.from(new Set(sanitized));
-        } else if (body.allowLocalRelays === false && current.allowLocalRelays) {
+        } else if (
+          (body.allowLocalRelays === false && current.allowLocalRelays) ||
+          (!allowOnion && Boolean(current.tor.enabled && current.tor.routeNostr))
+        ) {
+          const allowLocal = body.allowLocalRelays ?? current.allowLocalRelays;
           const sanitized = current.relays
-            .map((r) => sanitizeRelayUrl(r, false, allowOnion))
+            .map((r) => sanitizeRelayUrl(r, allowLocal, allowOnion))
             .filter((r): r is string => Boolean(r));
           if (sanitized.length === 0) {
             res.status(400).json({
-              error: 'Cannot disable local relays without at least one valid public wss:// relay configured'
+              error:
+                'Cannot apply relay/Tor settings without at least one valid reachable wss:// relay configured'
             });
             return;
           }
@@ -461,12 +521,17 @@ export class WebServer {
       this.security.expensiveRateLimit,
       asyncHandler(async (req: Request, res: Response) => {
         const proxyUrl = typeof req.body?.proxyUrl === 'string' ? req.body.proxyUrl.trim() : undefined;
-        const manager = this.deps.torProxy ?? new TorProxyManager();
-        if (!this.deps.torProxy) {
-          manager.configure(this.deps.configStore.get().tor);
+        const tempManager = this.deps.torProxy ? null : new TorProxyManager();
+        const manager = this.deps.torProxy ?? tempManager!;
+        try {
+          if (tempManager) {
+            tempManager.configure(this.deps.configStore.get().tor);
+          }
+          const result = await manager.testConnection(proxyUrl);
+          res.status(result.ok ? 200 : 502).json(result);
+        } finally {
+          tempManager?.destroy();
         }
-        const result = await manager.testConnection(proxyUrl);
-        res.status(result.ok ? 200 : 502).json(result);
       })
     );
 
@@ -791,10 +856,17 @@ export class WebServer {
       res.setHeader('Connection', 'keep-alive');
       res.flushHeaders?.();
 
+      const session = this.security.getSessionFromRequest(req);
       const keepAlive = setInterval(() => {
         this.writeSSE(res, ': ping\n\n');
       }, 25000);
-      this.sseClients.set(res, { response: res, ip, keepAlive });
+      this.sseClients.set(res, {
+        response: res,
+        ip,
+        sessionId: session?.id ?? null,
+        expiresAt: session?.exp ?? null,
+        keepAlive
+      });
 
       const channels = `event: channels\ndata: ${JSON.stringify(this.deps.channels.getAllStatuses())}\n\n`;
       const relays = `event: relays\ndata: ${JSON.stringify(this.deps.monitor.getRelayStatuses())}\n\n`;

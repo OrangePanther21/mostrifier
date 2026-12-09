@@ -79,7 +79,7 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
     log.info(`Starting Mostro Nostr monitor with ${bootstrapRelays.length} bootstrap relays`);
     this.pool.setRelays(bootstrapRelays, 'bootstrap', cfg.allowLocalRelays);
     if (cfg.nodeMonitorMode === 'selected' && cfg.selectedNodes.length === 0) {
-      this.pool.setRelays([], 'nip65', cfg.allowLocalRelays);
+      this.pool.setRelays([], 'nip65', false);
     }
 
     // Wait briefly for initial connections before opening subscriptions
@@ -132,7 +132,7 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
     }
     this.pool.setRelays(bootstrapRelays, 'bootstrap', cfg.allowLocalRelays);
     if (cfg.nodeMonitorMode === 'selected' && cfg.selectedNodes.length === 0) {
-      this.pool.setRelays([], 'nip65', cfg.allowLocalRelays);
+      this.pool.setRelays([], 'nip65', false);
     }
 
     // If no bootstrap relay is connected yet (e.g. relay list or Tor proxy just changed), wait briefly for handshakes
@@ -423,7 +423,7 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
     }
 
     if (knownPubkeys.size === 0) {
-      if (cfg.nodeMonitorMode === 'selected') this.pool.setRelays([], 'nip65', cfg.allowLocalRelays);
+      if (cfg.nodeMonitorMode === 'selected') this.pool.setRelays([], 'nip65', false);
       // Even with no selected nodes yet, run a one-shot discovery query for kind 38385
       // so the Nodes & Relays directory populates immediately after startup.
       const { events: discovered } = await this.pool.query(
@@ -481,7 +481,9 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
 
     for (const ev of latestByAuthorKind.values()) {
       if (ev.kind === MOSTRO_KINDS.RELAY_LIST) {
-        const relays = parseRelayListEvent(ev, cfg.allowLocalRelays, this.allowOnionRelays());
+        // Untrusted NIP-65 relay lists must never target loopback/private addresses
+        // even when the operator enabled `allowLocalRelays` for explicit bootstrap relays.
+        const relays = parseRelayListEvent(ev, false, this.allowOnionRelays());
         if (relays.length > 0) {
           const existing = this.orderRepo.getNode(ev.pubkey.toLowerCase());
           if (existing) {
@@ -504,7 +506,7 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
     }
 
     if (cfg.nodeMonitorMode === 'selected') {
-      this.pool.setRelays(Array.from(nip65Relays).slice(0, 12), 'nip65', cfg.allowLocalRelays);
+      this.pool.setRelays(Array.from(nip65Relays).slice(0, 12), 'nip65', false);
     }
   }
 

@@ -7,3 +7,5 @@ data/
 .DS_Store
 coverage/
 *.s9pk
+tmp-signal-data/
+signal-data/

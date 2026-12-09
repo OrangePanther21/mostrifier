@@ -61,6 +61,31 @@ describe('Formatters (Order & Daily Summary)', () => {
     // Bare base URL without placeholders auto-appends ?link=
     expect(buildOrderUrl('https://mostro.network/app/#/order_link', sampleOrder, relays)).toBe(url);
     expect(buildOrderUrl('', sampleOrder)).toBeNull();
+
+    // Prevents query/fragment injection via orderId, relays, or source tag
+    const injectedOrder = { ...sampleOrder, orderId: 'victim?mostro=evil#frag' };
+    const builtInjected = buildOrderUrl(
+      'https://mostro.network/app/#/order_link?link={mostroLink}',
+      injectedOrder,
+      ['wss://relay.example.com?mostro=evil&x=1', 'wss://good.relay']
+    );
+    expect(builtInjected).not.toBeNull();
+    const decodedRef = decodeURIComponent(builtInjected!.split('?link=')[1]);
+    expect(decodedRef).toBe(
+      `mostro:${encodeURIComponent('victim?mostro=evil#frag')}?relays=wss://good.relay&mostro=${'a'.repeat(64)}`
+    );
+    expect(
+      isValidMostroSource(
+        `mostro:abc-123?relays=wss://r&mostro=${'a'.repeat(64)}#evil`,
+        sampleOrder
+      )
+    ).toBe(false);
+    expect(
+      isValidMostroSource(
+        `mostro:abc-123?evil=1&mostro=${'a'.repeat(64)}`,
+        sampleOrder
+      )
+    ).toBe(false);
   });
 
   it('formats EN and ES order messages with sats range estimates and reputation', () => {

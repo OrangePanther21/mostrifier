@@ -344,6 +344,12 @@ function renderChannelCards(channels) {
     } else {
       $('wa-qr-box').style.display = 'none';
     }
+
+    const waLogoutBtn = $('wa-logout-btn');
+    if (waLogoutBtn) {
+      const showWaUnlink = wa.state === 'connected' || Boolean(wa.accountInfo?.id);
+      waLogoutBtn.style.display = showWaUnlink ? '' : 'none';
+    }
   }
 
   const tg = channels.find((c) => c.id === 'telegram');
@@ -373,6 +379,16 @@ function renderChannelCards(channels) {
       $('sig-qr-box').style.display = 'flex';
     } else {
       $('sig-qr-box').style.display = 'none';
+    }
+
+    const sigConnected = sig.state === 'connected';
+    const sigLinkBtn = $('sig-link-qr-btn');
+    if (sigLinkBtn) {
+      sigLinkBtn.style.display = sigConnected ? 'none' : '';
+    }
+    const sigUnlinkHint = $('sig-unlink-hint');
+    if (sigUnlinkHint) {
+      sigUnlinkHint.style.display = sigConnected ? 'block' : 'none';
     }
   }
 }
@@ -476,6 +492,96 @@ function renderConfig() {
   toggleClosingFields();
 
   renderRoutes();
+  updateSaveButtonsState();
+}
+
+function updateSaveButtonsState() {
+  const cfg = state.config;
+  if (!cfg) return;
+
+  const setBtn = (id, dirty) => {
+    const btn = $(id);
+    if (btn) btn.disabled = !dirty;
+  };
+
+  // WhatsApp
+  setBtn('save-wa-btn', $('wa-enabled').checked !== Boolean(cfg.channels.whatsapp.enabled));
+
+  // Telegram
+  const tgDirty =
+    $('tg-enabled').checked !== Boolean(cfg.channels.telegram.enabled) ||
+    $('tg-token').value.trim().length > 0;
+  setBtn('save-tg-btn', tgDirty);
+
+  // Signal
+  const sigCfg = cfg.channels.signal || { enabled: false, apiUrl: 'http://signal-api:8080', phoneNumber: '' };
+  const sigDirty =
+    $('sig-enabled').checked !== Boolean(sigCfg.enabled) ||
+    ($('sig-api-url').value.trim() || 'http://signal-api:8080') !== (sigCfg.apiUrl || 'http://signal-api:8080') ||
+    $('sig-phone').value.trim() !== (sigCfg.phoneNumber || '');
+  setBtn('save-sig-btn', sigDirty);
+
+  // Node monitor mode
+  setBtn('save-node-mode-btn', $('node-monitor-mode').value !== (cfg.nodeMonitorMode || 'selected'));
+
+  // Relays
+  const formRelays = $('relays-textarea')
+    .value.split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const cfgRelays = (cfg.relays || []).map((s) => s.trim()).filter(Boolean);
+  const relaysDirty =
+    $('allow-local-relays').checked !== Boolean(cfg.allowLocalRelays) ||
+    formRelays.length !== cfgRelays.length ||
+    formRelays.some((r, i) => r !== cfgRelays[i]);
+  setBtn('save-relays-btn', relaysDirty);
+
+  // Daily summary
+  const ds = cfg.dailySummary;
+  const dsForm = readDailySummaryForm();
+  const cfgRandomMsgs =
+    ds.randomMessages && ds.randomMessages.length > 0
+      ? ds.randomMessages
+      : state.meta?.defaultClosingMessages || [];
+  const dsDirty =
+    dsForm.enabled !== Boolean(ds.enabled) ||
+    dsForm.time !== (ds.time || '09:00') ||
+    dsForm.timezone !== (ds.timezone || 'UTC') ||
+    dsForm.maxCurrencies !== (ds.maxCurrencies || 3) ||
+    dsForm.sections.btcPrice !== Boolean(ds.sections.btcPrice) ||
+    dsForm.sections.priceMovement !== Boolean(ds.sections.priceMovement) ||
+    dsForm.sections.offerStats !== Boolean(ds.sections.offerStats) ||
+    dsForm.sections.premiumAnalysis !== Boolean(ds.sections.premiumAnalysis) ||
+    dsForm.sections.nodeHealth !== Boolean(ds.sections.nodeHealth) ||
+    dsForm.closingMode !== (ds.closingMode || 'none') ||
+    dsForm.closingMessage !== (ds.closingMessage || '').trim() ||
+    dsForm.randomMessages.length !== cfgRandomMsgs.length ||
+    dsForm.randomMessages.some((m, i) => m !== cfgRandomMsgs[i]);
+  setBtn('save-summary-btn', dsDirty);
+
+  // General
+  const genDirty =
+    Math.max(1, parseInt($('set-reconcile').value, 10) || 5) !== (cfg.reconcileIntervalMinutes || 5) ||
+    $('set-link-template').value.trim() !== (cfg.orderLinkTemplate || '');
+  setBtn('save-general-btn', genDirty);
+
+  // Tor
+  const torCfg = cfg.tor || {
+    enabled: false,
+    proxyUrl: 'socks5h://127.0.0.1:9050',
+    routeNostr: true,
+    routePrices: true,
+    routeTelegram: true,
+    routeWhatsApp: false
+  };
+  const torDirty =
+    $('tor-enabled').checked !== Boolean(torCfg.enabled) ||
+    ($('tor-proxy-url').value.trim() || 'socks5h://127.0.0.1:9050') !== (torCfg.proxyUrl || 'socks5h://127.0.0.1:9050') ||
+    $('tor-route-nostr').checked !== (torCfg.routeNostr !== false) ||
+    $('tor-route-prices').checked !== (torCfg.routePrices !== false) ||
+    $('tor-route-telegram').checked !== (torCfg.routeTelegram !== false) ||
+    $('tor-route-whatsapp').checked !== Boolean(torCfg.routeWhatsApp);
+  setBtn('save-tor-btn', torDirty);
 }
 
 function toggleClosingFields() {
@@ -830,8 +936,10 @@ async function saveConfigPatch(patch, successMsg = 'Settings saved') {
     renderConfig();
     await loadStatus();
     toast(successMsg);
+    return true;
   } catch (err) {
     toast(err.message, true);
+    return false;
   }
 }
 
@@ -953,6 +1061,44 @@ function bindEvents() {
     }
   });
 
+  // Track form dirty state so Save buttons are enabled only when changes exist
+  [
+    'wa-enabled',
+    'tg-enabled',
+    'tg-token',
+    'sig-enabled',
+    'sig-api-url',
+    'sig-phone',
+    'node-monitor-mode',
+    'relays-textarea',
+    'allow-local-relays',
+    'ds-enabled',
+    'ds-time',
+    'ds-timezone',
+    'ds-max-currencies',
+    'ds-sec-price',
+    'ds-sec-move',
+    'ds-sec-offers',
+    'ds-sec-premium',
+    'ds-sec-health',
+    'ds-closing-mode',
+    'ds-closing-msg',
+    'ds-random-msgs',
+    'set-reconcile',
+    'set-link-template',
+    'tor-enabled',
+    'tor-proxy-url',
+    'tor-route-nostr',
+    'tor-route-prices',
+    'tor-route-telegram',
+    'tor-route-whatsapp'
+  ].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('input', updateSaveButtonsState);
+    el.addEventListener('change', updateSaveButtonsState);
+  });
+
   // Channels
   $('save-wa-btn').addEventListener('click', () => {
     saveConfigPatch(
@@ -971,12 +1117,15 @@ function bindEvents() {
     }
   });
 
-  $('save-tg-btn').addEventListener('click', () => {
+  $('save-tg-btn').addEventListener('click', async () => {
     const token = $('tg-token').value.trim();
     const tgPatch = { enabled: $('tg-enabled').checked };
     if (token) tgPatch.botToken = token;
-    $('tg-token').value = '';
-    saveConfigPatch({ channels: { telegram: tgPatch } }, 'Telegram settings saved');
+    const ok = await saveConfigPatch({ channels: { telegram: tgPatch } }, 'Telegram settings saved');
+    if (ok) {
+      $('tg-token').value = '';
+      updateSaveButtonsState();
+    }
   });
 
   $('save-sig-btn').addEventListener('click', () => {
@@ -1002,10 +1151,11 @@ function bindEvents() {
         state.config.channels.signal.phoneNumber !== phoneNumber
       ) {
         $('sig-enabled').checked = true;
-        await saveConfigPatch(
+        const saved = await saveConfigPatch(
           { channels: { signal: { enabled: true, apiUrl, phoneNumber } } },
           'Signal enabled — requesting QR code...'
         );
+        if (!saved) return;
       }
       const res = await api('/api/channels/signal/link', {
         method: 'POST',
@@ -1060,8 +1210,8 @@ function bindEvents() {
       const existing = state.config.routes || [];
       const idx = existing.findIndex((r) => r.id === route.id);
       const nextRoutes = idx >= 0 ? existing.map((r, i) => (i === idx ? route : r)) : [...existing, route];
-      await saveConfigPatch({ routes: nextRoutes }, 'Route saved');
-      $('route-modal').classList.remove('open');
+      const saved = await saveConfigPatch({ routes: nextRoutes }, 'Route saved');
+      if (saved) $('route-modal').classList.remove('open');
     } catch (err) {
       toast(err.message, true);
     }

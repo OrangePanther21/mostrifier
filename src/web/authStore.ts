@@ -4,10 +4,12 @@ import { logger } from '../utils/logger.js';
 
 const log = logger.child('auth');
 const AUTH_KEY = 'web_auth';
+const MAX_REVOKED_SESSIONS = 10_000;
 
 export const MIN_UI_PASSWORD_LENGTH = 12;
 export const MAX_PASSWORD_LENGTH = 256;
 export const MIN_ENV_TOKEN_LENGTH = 24;
+export const MAX_ENV_TOKEN_LENGTH = 1024;
 
 interface StoredAuthRecord {
   version: 1;
@@ -64,11 +66,14 @@ function safeEqualString(actual: string, expected: string): boolean {
   return crypto.timingSafeEqual(actualHash, expectedHash);
 }
 
-function hashPasswordScrypt(password: string, saltHex: string): string {
+function hashPasswordScryptAsync(password: string, saltHex: string): Promise<string> {
   const salt = Buffer.from(saltHex, 'hex');
-  return crypto
-    .scryptSync(password, salt, 64, { N: 16384, r: 8, p: 1 })
-    .toString('hex');
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, 64, { N: 16384, r: 8, p: 1 }, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey.toString('hex'));
+    });
+  });
 }
 
 function resolveEnvPassword(explicitToken?: string): string | null {
@@ -79,6 +84,9 @@ function resolveEnvPassword(explicitToken?: string): string | null {
     throw new Error(
       `WEB_AUTH_TOKEN must be at least ${MIN_ENV_TOKEN_LENGTH} characters long when set (or omit it to configure a password in the Web UI)`
     );
+  }
+  if (trimmed.length > MAX_ENV_TOKEN_LENGTH) {
+    throw new Error(`WEB_AUTH_TOKEN must be at most ${MAX_ENV_TOKEN_LENGTH} characters long`);
   }
   return trimmed;
 }
@@ -143,9 +151,9 @@ export class AuthStore {
     this.dbRecord = record;
   }
 
-  private buildDbRecord(password: string): StoredAuthRecord {
+  private async buildDbRecord(password: string): Promise<StoredAuthRecord> {
     const salt = crypto.randomBytes(16).toString('hex');
-    const passwordHash = hashPasswordScrypt(password, salt);
+    const passwordHash = await hashPasswordScryptAsync(password, salt);
     const sessionSecret = crypto.randomBytes(32).toString('hex');
     return {
       version: 1,
@@ -192,24 +200,25 @@ export class AuthStore {
     return null;
   }
 
-  verifyPassword(candidate: string): boolean {
-    if (typeof candidate !== 'string' || !candidate || candidate.length > MAX_PASSWORD_LENGTH) {
+  async verifyPassword(candidate: string): Promise<boolean> {
+    if (typeof candidate !== 'string' || !candidate) {
       return false;
     }
     if (this.envPassword !== null) {
+      if (candidate.length > MAX_ENV_TOKEN_LENGTH) return false;
       return safeEqualString(candidate, this.envPassword);
     }
-    if (!this.dbRecord) {
+    if (!this.dbRecord || candidate.length > MAX_PASSWORD_LENGTH) {
       return false;
     }
-    const derived = hashPasswordScrypt(candidate, this.dbRecord.salt);
+    const derived = await hashPasswordScryptAsync(candidate, this.dbRecord.salt);
     return crypto.timingSafeEqual(
       Buffer.from(derived, 'hex'),
       Buffer.from(this.dbRecord.passwordHash, 'hex')
     );
   }
 
-  setupInitialPassword(password: string): void {
+  async setupInitialPassword(password: string): Promise<void> {
     if (this.envPassword !== null) {
       throw new Error('Password is already managed by WEB_AUTH_TOKEN');
     }
@@ -220,19 +229,29 @@ export class AuthStore {
     if (!validation.valid) {
       throw new Error(validation.error);
     }
-    const record = this.buildDbRecord(password);
-    this.saveDbRecord(record);
+    const record = await this.buildDbRecord(password);
+    const result = this.database.db
+      .prepare(
+        `INSERT OR IGNORE INTO kv_config (key, value, updated_at)
+         VALUES (?, ?, ?)`
+      )
+      .run(AUTH_KEY, JSON.stringify(record), record.updatedAt);
+    if (result.changes === 0) {
+      this.dbRecord = this.loadDbRecord();
+      throw new Error('Admin password has already been configured');
+    }
+    this.dbRecord = record;
     log.info('Admin password created via initial Web UI setup');
   }
 
-  changePassword(currentPassword: string, newPassword: string): void {
+  async changePassword(currentPassword: string, newPassword: string): Promise<void> {
     if (this.envPassword !== null) {
       throw new Error('Password is managed by the WEB_AUTH_TOKEN environment variable and cannot be changed here');
     }
     if (!this.dbRecord) {
       throw new Error('Initial password setup has not been completed yet');
     }
-    if (!this.verifyPassword(currentPassword)) {
+    if (!(await this.verifyPassword(currentPassword))) {
       throw new Error('Current password is incorrect');
     }
     const validation = validateUiPassword(newPassword);
@@ -242,8 +261,54 @@ export class AuthStore {
     if (currentPassword === newPassword) {
       throw new Error('New password must be different from your current password');
     }
-    const record = this.buildDbRecord(newPassword);
+    const record = await this.buildDbRecord(newPassword);
     this.saveDbRecord(record);
     log.info('Admin password updated and existing sessions invalidated');
+  }
+
+  revokeSession(sessionId: string, expiresAt: number): void {
+    const now = Date.now();
+    this.database.db.transaction(() => {
+      this.database.db.prepare('DELETE FROM revoked_sessions WHERE expires_at <= ?').run(now);
+      this.database.db
+        .prepare(
+          `INSERT INTO revoked_sessions (session_id, expires_at)
+           VALUES (?, ?)
+           ON CONFLICT(session_id) DO UPDATE SET expires_at = excluded.expires_at`
+        )
+        .run(sessionId, expiresAt);
+      const count = this.database.db
+        .prepare('SELECT COUNT(*) AS count FROM revoked_sessions')
+        .get() as { count: number };
+      if (count.count > MAX_REVOKED_SESSIONS) {
+        const overflow = count.count - MAX_REVOKED_SESSIONS;
+        this.database.db
+          .prepare(
+            `DELETE FROM revoked_sessions
+             WHERE session_id IN (
+               SELECT session_id FROM revoked_sessions
+               ORDER BY expires_at ASC
+               LIMIT ?
+             )`
+          )
+          .run(overflow);
+      }
+    })();
+  }
+
+  isSessionRevoked(sessionId: string): boolean {
+    const row = this.database.db
+      .prepare('SELECT expires_at FROM revoked_sessions WHERE session_id = ?')
+      .get(sessionId) as { expires_at: number } | undefined;
+    if (!row) return false;
+    if (row.expires_at <= Date.now()) {
+      this.database.db.prepare('DELETE FROM revoked_sessions WHERE session_id = ?').run(sessionId);
+      return false;
+    }
+    return true;
+  }
+
+  clearRevokedSessions(): void {
+    this.database.db.prepare('DELETE FROM revoked_sessions').run();
   }
 }

@@ -67,7 +67,7 @@ describe('Web Server API Integration', () => {
     expect(health.status).toBe('ok');
     expect(health.version).toMatch(/^\d+\.\d+\.\d+/);
     expect(health.relaysConnected).toBeUndefined();
-    expect(db.getSchemaVersion()).toBe(2);
+    expect(db.getSchemaVersion()).toBe(3);
 
     const nodes = await (await apiFetch('/api/nodes')).json();
     expect(nodes.length).toBeGreaterThanOrEqual(2);
@@ -525,6 +525,137 @@ describe('Web Server API Integration', () => {
       body: JSON.stringify({ deviceName: 'Mostrifier' })
     });
     expect(linkRes.status).toBe(404);
+  });
+
+  it('blocks auth brute-force across /api/auth/session, /api/auth/login, persists logout revocation, and closes SSE on logout', async () => {
+    const secPort = 18768;
+    const secBaseUrl = `http://127.0.0.1:${secPort}`;
+    const longToken = 'x'.repeat(300); // > 256 chars must still work for WEB_AUTH_TOKEN
+    const secDb = new AppDatabase(':memory:');
+    const makeServer = () => {
+      const cfg = new ConfigStore(secDb);
+      const repo = new OrderRepository(secDb);
+      const stats = new StatsRepository(secDb);
+      const chans = new ChannelRegistry();
+      const price = new PriceService();
+      const mon = new MockMostroMonitor(repo, stats);
+      const sched = new DailySummaryScheduler(cfg, repo, stats, chans, price);
+      return new WebServer({
+        configStore: cfg,
+        orderRepo: repo,
+        statsRepo: stats,
+        channels: chans,
+        monitor: mon,
+        priceService: price,
+        summaryScheduler: sched,
+        host: '127.0.0.1',
+        port: secPort,
+        authToken: longToken
+      });
+    };
+
+    let srv = makeServer();
+    await srv.start();
+    try {
+      // 1. /api/auth/session must NOT validate Basic auth credentials (no password oracle)
+      const basicHeader = `Basic ${Buffer.from(`mostrifier:${longToken}`).toString('base64')}`;
+      const sessionWithBasic = await (
+        await fetch(`${secBaseUrl}/api/auth/session`, { headers: { Authorization: basicHeader } })
+      ).json();
+      expect(sessionWithBasic.authenticated).toBe(false);
+
+      // 2. Long (>256 char) WEB_AUTH_TOKEN must still authenticate via login
+      const loginRes = await fetch(`${secBaseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: longToken })
+      });
+      expect(loginRes.status).toBe(200);
+      const cookie = (loginRes.headers.get('set-cookie') || '').split(';')[0];
+
+      // 3. Open an SSE stream using the session cookie, then log out -> SSE must close
+      const sseClosed = new Promise<boolean>((resolve) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port: secPort,
+            path: '/api/events',
+            headers: { Cookie: cookie }
+          },
+          (res) => {
+            expect(res.statusCode).toBe(200);
+            res.on('data', () => {});
+            res.on('end', () => resolve(true));
+            res.on('close', () => resolve(true));
+          }
+        );
+        req.end();
+      });
+
+      // Wait briefly so SSE client registers
+      await new Promise((r) => setTimeout(r, 40));
+
+      const logoutRes = await fetch(`${secBaseUrl}/api/auth/logout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie, Connection: 'close' },
+        body: '{}'
+      });
+      expect(logoutRes.status).toBe(200);
+      await expect(
+        Promise.race([sseClosed, new Promise<boolean>((r) => setTimeout(() => r(false), 1000))])
+      ).resolves.toBe(true);
+
+      // 4. Restart server against the same DB on a fresh port -> revoked cookie must remain invalid
+      await srv.stop();
+      const restartPort = 18769;
+      const restartBaseUrl = `http://127.0.0.1:${restartPort}`;
+      const makeRestartedServer = () => {
+        const cfg = new ConfigStore(secDb);
+        const repo = new OrderRepository(secDb);
+        const stats = new StatsRepository(secDb);
+        const chans = new ChannelRegistry();
+        const price = new PriceService();
+        const mon = new MockMostroMonitor(repo, stats);
+        const sched = new DailySummaryScheduler(cfg, repo, stats, chans, price);
+        return new WebServer({
+          configStore: cfg,
+          orderRepo: repo,
+          statsRepo: stats,
+          channels: chans,
+          monitor: mon,
+          priceService: price,
+          summaryScheduler: sched,
+          host: '127.0.0.1',
+          port: restartPort,
+          authToken: longToken
+        });
+      };
+      srv = makeRestartedServer();
+      await srv.start();
+
+      const afterRestart = await fetch(`${restartBaseUrl}/api/config`, {
+        headers: { Cookie: cookie }
+      });
+      expect(afterRestart.status).toBe(401);
+
+      // 5. Exhaust auth failure limiter (20 failures), then verify even the CORRECT password is rejected with 429
+      for (let i = 0; i < 20; i++) {
+        await fetch(`${restartBaseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: `wrong-${i}` })
+        });
+      }
+      const blockedValidLogin = await fetch(`${restartBaseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: longToken })
+      });
+      expect(blockedValidLogin.status).toBe(429);
+    } finally {
+      await srv.stop();
+      secDb.close();
+    }
   });
 
   it('bounds shutdown when an HTTP handler is stuck', async () => {

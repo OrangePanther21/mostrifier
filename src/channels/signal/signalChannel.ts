@@ -16,6 +16,8 @@ const LINK_POLL_INTERVAL_MS = 4_000;
 const LINK_POLL_MAX_ATTEMPTS = 45; // ~3 minutes
 const GROUP_CACHE_TTL_MS = 60_000;
 const MAX_QR_BYTES = 512 * 1024;
+const MAX_JSON_RESPONSE_BYTES = 1024 * 1024; // 1 MiB
+const MAX_ERROR_BODY_BYTES = 16 * 1024;
 
 export interface SignalGroupInfo {
   id: string;
@@ -66,6 +68,76 @@ export function formatSignalText(whatsappText: string): string {
   return whatsappText
     .replace(/(^|[\s(])\*([^*\n]+)\*(?=$|[\s.,!?:;)])/gm, '$1$2')
     .replace(/(^|[\s(])_([^_\n]+)_(?=$|[\s.,!?:;)])/gm, '$1$2');
+}
+
+async function readBoundedBytes(res: Response, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
+  const contentLengthHeader = res.headers.get('content-length');
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        // ignore cancel errors
+      }
+      throw new Error(`Signal API response exceeded ${maxBytes} byte limit`);
+    }
+  }
+
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw new Error(`Signal API response exceeded ${maxBytes} byte limit`);
+    }
+    return buf;
+  }
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  const onAbort = () => {
+    reader.cancel().catch(() => undefined);
+  };
+  if (signal) {
+    if (signal.aborted) {
+      onAbort();
+      const abortErr = new Error('The operation was aborted');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (signal?.aborted) {
+        const abortErr = new Error('The operation was aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`Signal API response exceeded ${maxBytes} byte limit`);
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    reader.releaseLock();
+  }
+}
+
+interface SignalResponseResult {
+  ok: boolean;
+  status: number;
+  contentType: string;
+  body: Buffer;
 }
 
 function normalizeTextModeError(text: string): string {
@@ -158,25 +230,35 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
     this.linkPollAttempts = 0;
   }
 
-  private async request(
+  private async requestBytes(
     endpointPath: string,
     init: RequestInit = {},
-    timeoutMs = this.requestTimeoutMs
-  ): Promise<Response> {
+    options: { timeoutMs?: number; maxBytes?: number } = {}
+  ): Promise<SignalResponseResult> {
     if (!this.apiUrl) {
       throw new Error('Signal API URL is not configured');
     }
+    const timeoutMs = options.timeoutMs ?? this.requestTimeoutMs;
+    const maxBytes = options.maxBytes ?? MAX_JSON_RESPONSE_BYTES;
     const url = `${this.apiUrl}${endpointPath}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      return await this.fetchImpl(url, {
+      const res = await this.fetchImpl(url, {
         ...init,
         signal: controller.signal
       });
+      const limit = res.ok ? maxBytes : Math.min(maxBytes, MAX_ERROR_BODY_BYTES);
+      const body = await readBoundedBytes(res, limit, controller.signal);
+      return {
+        ok: res.ok,
+        status: res.status,
+        contentType: (res.headers.get('content-type') || '').split(';')[0].trim(),
+        body
+      };
     } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        throw new Error(`Signal API request timed out after ${Math.round(timeoutMs / 1000)}s`);
+      if (controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw new Error(`Signal API request timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s`);
       }
       throw err;
     } finally {
@@ -185,12 +267,12 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
   }
 
   private async fetchAccounts(): Promise<string[]> {
-    const res = await this.request('/v1/accounts', { method: 'GET' });
+    const res = await this.requestBytes('/v1/accounts', { method: 'GET' });
     if (!res.ok) {
-      const body = normalizeTextModeError(await res.text().catch(() => ''));
+      const body = normalizeTextModeError(res.body.toString('utf8'));
       throw new Error(`Signal API /v1/accounts returned HTTP ${res.status}${body ? `: ${body}` : ''}`);
     }
-    const parsed = (await res.json()) as unknown;
+    const parsed = JSON.parse(res.body.toString('utf8')) as unknown;
     if (!Array.isArray(parsed)) return [];
     return parsed
       .map((entry) => {
@@ -316,24 +398,24 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
 
     const generation = this.generation;
     const safeName = deviceName.trim().slice(0, 48) || 'Mostrifier';
-    const res = await this.request(
+    const qrTimeoutMs = this.requestTimeoutMs === REQUEST_TIMEOUT_MS ? 25_000 : this.requestTimeoutMs;
+    const res = await this.requestBytes(
       `/v1/qrcodelink?device_name=${encodeURIComponent(safeName)}`,
       { method: 'GET', headers: { Accept: 'image/png' } },
-      25_000
+      { timeoutMs: qrTimeoutMs, maxBytes: MAX_QR_BYTES }
     );
 
     if (!res.ok) {
-      const body = normalizeTextModeError(await res.text().catch(() => ''));
+      const body = normalizeTextModeError(res.body.toString('utf8'));
       throw new Error(`Signal QR link failed (HTTP ${res.status})${body ? `: ${body}` : ''}`);
     }
 
-    const contentType = (res.headers.get('content-type') || 'image/png').split(';')[0].trim();
-    const arrayBuf = await res.arrayBuffer();
-    if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > MAX_QR_BYTES) {
+    const contentType = res.contentType || 'image/png';
+    if (res.body.byteLength === 0 || res.body.byteLength > MAX_QR_BYTES) {
       throw new Error('Signal API returned an invalid QR code image');
     }
 
-    const dataUrl = `data:${contentType.startsWith('image/') ? contentType : 'image/png'};base64,${Buffer.from(arrayBuf).toString('base64')}`;
+    const dataUrl = `data:${contentType.startsWith('image/') ? contentType : 'image/png'};base64,${res.body.toString('base64')}`;
     if (this.generation !== generation) return dataUrl;
 
     this.qrDataUrl = dataUrl;
@@ -390,13 +472,13 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
       return this.groupCache.items;
     }
 
-    const res = await this.request(`/v1/groups/${encodeURIComponent(this.activeAccount)}`, { method: 'GET' });
+    const res = await this.requestBytes(`/v1/groups/${encodeURIComponent(this.activeAccount)}`, { method: 'GET' });
     if (!res.ok) {
-      const body = normalizeTextModeError(await res.text().catch(() => ''));
+      const body = normalizeTextModeError(res.body.toString('utf8'));
       throw new Error(`Failed to list Signal groups (HTTP ${res.status})${body ? `: ${body}` : ''}`);
     }
 
-    const raw = (await res.json()) as unknown;
+    const raw = JSON.parse(res.body.toString('utf8')) as unknown;
     const groups: SignalGroupInfo[] = Array.isArray(raw)
       ? raw
           .map((item): SignalGroupInfo | null => {
@@ -464,7 +546,7 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
     const recipient = await this.resolveRecipient(route);
     const message = formatSignalText(payload.text);
 
-    const res = await this.request('/v2/send', {
+    const res = await this.requestBytes('/v2/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -479,14 +561,21 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
     });
 
     if (!res.ok) {
-      const body = normalizeTextModeError(await res.text().catch(() => ''));
+      const body = normalizeTextModeError(res.body.toString('utf8'));
       throw new Error(`Signal send failed (HTTP ${res.status})${body ? `: ${body}` : ''}`);
     }
 
-    const rawData = (await res.json().catch(() => null)) as
+    let rawData:
       | { timestamp?: string | number }
       | Array<{ timestamp?: string | number }>
-      | null;
+      | null = null;
+    try {
+      rawData = JSON.parse(res.body.toString('utf8')) as
+        | { timestamp?: string | number }
+        | Array<{ timestamp?: string | number }>;
+    } catch {
+      rawData = null;
+    }
     // signal-cli-rest-api >= 0.102 returns an array of SendMessageResponse from /v2/send,
     // while older versions returned a single object.
     const entry = Array.isArray(rawData) ? rawData[0] : rawData;
@@ -509,7 +598,7 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
     if (!Number.isFinite(timestamp) || timestamp <= 0) return true;
 
     try {
-      const res = await this.request(`/v1/remote-delete/${encodeURIComponent(this.activeAccount)}`, {
+      const res = await this.requestBytes(`/v1/remote-delete/${encodeURIComponent(this.activeAccount)}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -523,7 +612,7 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
         return true;
       }
 
-      const body = normalizeTextModeError(await res.text().catch(() => ''));
+      const body = normalizeTextModeError(res.body.toString('utf8'));
       // Treat expired/non-existent delete window errors as terminal so they don't loop forever
       if (res.status === 404 || /not found|too old|expired/i.test(body)) {
         log.info(`Signal message ${timestamp} can no longer be remote-deleted`);

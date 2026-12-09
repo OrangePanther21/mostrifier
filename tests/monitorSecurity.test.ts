@@ -212,4 +212,34 @@ describe('Mostro monitor trust boundaries', () => {
     expect(orders.upsertOrder(order).accepted).toBe(true);
     expect(shouldEmit(true)).toBe(false);
   });
+
+  it('never accepts loopback/private NIP-65 relays even when allowLocalRelays is enabled', async () => {
+    const database = new AppDatabase(':memory:');
+    databases.push(database);
+    const config = new ConfigStore(database);
+    const orders = new OrderRepository(database);
+    const monitor = new MostroNostrMonitor(config, orders, new StatsRepository(database));
+    monitors.push(monitor);
+
+    const relayEvent = signedEvent(MOSTRO_KINDS.RELAY_LIST, [
+      ['r', 'ws://127.0.0.1:7777'],
+      ['r', 'wss://192.168.1.5'],
+      ['r', 'wss://public.relay.example']
+    ]);
+    config.update({ allowLocalRelays: true, selectedNodes: [relayEvent.pubkey] });
+
+    const setRelays = vi.fn();
+    (monitor as unknown as { pool: unknown }).pool = {
+      query: async () => ({ events: [relayEvent], respondedRelays: new Set(['relay-a']) }),
+      setRelays,
+      closeAll: () => undefined
+    };
+    (monitor as unknown as { running: boolean }).running = true;
+
+    await (monitor as unknown as { refreshNodeRelaysAndMetadata: () => Promise<void> })
+      .refreshNodeRelaysAndMetadata();
+
+    expect(orders.getNode(relayEvent.pubkey)?.relays).toEqual(['wss://public.relay.example']);
+    expect(setRelays).toHaveBeenCalledWith(['wss://public.relay.example'], 'nip65', false);
+  });
 });

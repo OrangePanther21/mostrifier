@@ -7,7 +7,11 @@ const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 export const SESSION_COOKIE_NAME = 'mostrifier_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_TTL_SECONDS = Math.floor(SESSION_TTL_MS / 1000);
-const MAX_REVOKED_SESSIONS = 1000;
+
+export interface VerifiedSession {
+  id: string;
+  exp: number;
+}
 
 export interface WebSecurityOptions {
   port: number;
@@ -24,6 +28,11 @@ interface RateLimitOptions {
 interface RateLimitBucket {
   count: number;
   resetAt: number;
+}
+
+interface FailureLimiter {
+  isBlocked: (req: Request) => { blocked: boolean; retryAfterSec?: number };
+  recordFailure: (req: Request, res: Response) => boolean;
 }
 
 export function resolveAuthToken(explicitToken?: string): string {
@@ -134,6 +143,66 @@ export function createRateLimiter(options: RateLimitOptions): RequestHandler {
   };
 }
 
+export function createFailureLimiter(options: RateLimitOptions): FailureLimiter {
+  const buckets = new Map<string, RateLimitBucket>();
+
+  const getActiveBucket = (req: Request, now: number): { key: string; bucket?: RateLimitBucket } => {
+    const key = `${options.prefix}:${requestIp(req)}`;
+    const bucket = buckets.get(key);
+    if (bucket && bucket.resetAt <= now) {
+      buckets.delete(key);
+      return { key };
+    }
+    return { key, bucket };
+  };
+
+  return {
+    isBlocked: (req) => {
+      const now = Date.now();
+      const { bucket } = getActiveBucket(req, now);
+      if (bucket && bucket.count >= options.max) {
+        return {
+          blocked: true,
+          retryAfterSec: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))
+        };
+      }
+      return { blocked: false };
+    },
+    recordFailure: (req, res) => {
+      const now = Date.now();
+      const { key, bucket: existing } = getActiveBucket(req, now);
+      let bucket = existing;
+      if (!bucket) {
+        if (buckets.size >= 10_000) {
+          for (const [storedKey, storedBucket] of buckets) {
+            if (storedBucket.resetAt <= now) buckets.delete(storedKey);
+          }
+          if (buckets.size >= 10_000) {
+            res.status(429).json({ error: 'Rate-limit capacity reached; try again later' });
+            return true;
+          }
+        }
+        bucket = { count: 0, resetAt: now + options.windowMs };
+        buckets.set(key, bucket);
+      }
+
+      if (bucket.count >= options.max) {
+        res.setHeader('Retry-After', Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)));
+        res.status(429).json({ error: 'Too many requests; try again later' });
+        return true;
+      }
+
+      bucket.count++;
+      if (bucket.count >= options.max) {
+        res.setHeader('Retry-After', Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)));
+        res.status(429).json({ error: 'Too many requests; try again later' });
+        return true;
+      }
+      return false;
+    }
+  };
+}
+
 export function createWebSecurity(options: WebSecurityOptions): {
   authStore: AuthStore;
   allowedHosts: Set<string>;
@@ -142,29 +211,36 @@ export function createWebSecurity(options: WebSecurityOptions): {
   authenticate: RequestHandler;
   mutationGuard: RequestHandler;
   mutationRateLimit: RequestHandler;
+  authMutationRateLimit: RequestHandler;
   expensiveRateLimit: RequestHandler;
-  authFailureLimit: RequestHandler;
-  verifyPassword: (candidate: string) => boolean;
-  isAuthenticated: (req: Request) => boolean;
-  issueSessionCookie: (req: Request, res: Response) => void;
-  clearSessionCookie: (req: Request, res: Response) => void;
+  checkAuthNotRateLimited: (req: Request, res: Response) => boolean;
+  recordAuthFailure: (req: Request, res: Response) => boolean;
+  verifyPassword: (candidate: string) => Promise<boolean>;
+  getSessionFromRequest: (req: Request) => VerifiedSession | null;
+  hasValidSessionCookie: (req: Request) => boolean;
+  isAuthenticated: (req: Request) => Promise<boolean>;
+  issueSessionCookie: (req: Request, res: Response) => VerifiedSession;
+  clearSessionCookie: (req: Request, res: Response) => string | null;
   clearRevokedSessions: () => void;
 } {
   const { authStore } = options;
   const allowedHosts = resolveAllowedHosts(options.port, options.allowedHosts);
-  const authFailureLimit = createRateLimiter({ prefix: 'auth', windowMs: 5 * 60 * 1000, max: 20 });
-  const revokedSessions = new Map<string, number>();
+  const authFailureLimiter = createFailureLimiter({ prefix: 'auth', windowMs: 5 * 60 * 1000, max: 20 });
 
-  const pruneRevokedSessions = (now: number): void => {
-    for (const [id, exp] of revokedSessions) {
-      if (exp <= now) revokedSessions.delete(id);
+  const checkAuthNotRateLimited = (req: Request, res: Response): boolean => {
+    const status = authFailureLimiter.isBlocked(req);
+    if (status.blocked) {
+      if (status.retryAfterSec) {
+        res.setHeader('Retry-After', status.retryAfterSec);
+      }
+      res.status(429).json({ error: 'Too many failed authentication attempts; try again later' });
+      return false;
     }
-    while (revokedSessions.size > MAX_REVOKED_SESSIONS) {
-      const oldest = revokedSessions.keys().next().value;
-      if (!oldest) break;
-      revokedSessions.delete(oldest);
-    }
+    return true;
   };
+
+  const recordAuthFailure = (req: Request, res: Response): boolean =>
+    authFailureLimiter.recordFailure(req, res);
 
   const signSessionPayload = (payload: string): string | null => {
     const secret = authStore.getSessionSecret();
@@ -172,7 +248,7 @@ export function createWebSecurity(options: WebSecurityOptions): {
     return crypto.createHmac('sha256', secret).update(payload).digest('base64url');
   };
 
-  const verifySessionCookie = (cookieValue: string | undefined): { id: string; exp: number } | null => {
+  const verifySessionCookie = (cookieValue: string | undefined): VerifiedSession | null => {
     if (!cookieValue) return null;
     const parts = cookieValue.split('.');
     if (parts.length !== 3) return null;
@@ -182,19 +258,28 @@ export function createWebSecurity(options: WebSecurityOptions): {
     if (!Number.isSafeInteger(exp) || exp <= Date.now()) return null;
     const expectedSig = signSessionPayload(`${sessionId}.${expRaw}`);
     if (!expectedSig || !safeTokenEqual(sig, expectedSig)) return null;
-    if (revokedSessions.has(sessionId)) return null;
+    if (authStore.isSessionRevoked(sessionId)) return null;
     return { id: sessionId, exp };
   };
 
-  const verifyPassword = (candidate: string): boolean => authStore.verifyPassword(candidate);
+  const getSessionFromRequest = (req: Request): VerifiedSession | null => {
+    if (authStore.isSetupRequired()) {
+      return null;
+    }
+    const cookies = parseCookies(req.headers.cookie);
+    return verifySessionCookie(cookies[SESSION_COOKIE_NAME]);
+  };
 
-  const isAuthenticated = (req: Request): boolean => {
+  const hasValidSessionCookie = (req: Request): boolean => Boolean(getSessionFromRequest(req));
+
+  const verifyPassword = (candidate: string): Promise<boolean> => authStore.verifyPassword(candidate);
+
+  const isAuthenticated = async (req: Request): Promise<boolean> => {
     if (authStore.isSetupRequired()) {
       return false;
     }
 
-    const cookies = parseCookies(req.headers.cookie);
-    if (verifySessionCookie(cookies[SESSION_COOKIE_NAME])) {
+    if (getSessionFromRequest(req)) {
       return true;
     }
 
@@ -202,7 +287,7 @@ export function createWebSecurity(options: WebSecurityOptions): {
     if (
       credentials &&
       safeTokenEqual(credentials.username, 'mostrifier') &&
-      verifyPassword(credentials.password)
+      (await verifyPassword(credentials.password))
     ) {
       return true;
     }
@@ -210,7 +295,7 @@ export function createWebSecurity(options: WebSecurityOptions): {
     return false;
   };
 
-  const issueSessionCookie = (req: Request, res: Response): void => {
+  const issueSessionCookie = (req: Request, res: Response): VerifiedSession => {
     const sessionId = crypto.randomBytes(16).toString('base64url');
     const exp = Date.now() + SESSION_TTL_MS;
     const payload = `${sessionId}.${exp}`;
@@ -228,22 +313,23 @@ export function createWebSecurity(options: WebSecurityOptions): {
     ];
     if (isSecureRequest(req)) attrs.push('Secure');
     res.setHeader('Set-Cookie', attrs.join('; '));
+    return { id: sessionId, exp };
   };
 
-  const clearSessionCookie = (req: Request, res: Response): void => {
+  const clearSessionCookie = (req: Request, res: Response): string | null => {
     const cookies = parseCookies(req.headers.cookie);
     const parsed = verifySessionCookie(cookies[SESSION_COOKIE_NAME]);
     if (parsed) {
-      pruneRevokedSessions(Date.now());
-      revokedSessions.set(parsed.id, parsed.exp);
+      authStore.revokeSession(parsed.id, parsed.exp);
     }
     const attrs = [`${SESSION_COOKIE_NAME}=`, 'Path=/', 'HttpOnly', 'SameSite=Strict', 'Max-Age=0'];
     if (isSecureRequest(req)) attrs.push('Secure');
     res.setHeader('Set-Cookie', attrs.join('; '));
+    return parsed?.id ?? null;
   };
 
   const clearRevokedSessions = (): void => {
-    revokedSessions.clear();
+    authStore.clearRevokedSessions();
   };
 
   const headers: RequestHandler = (_req, res, next) => {
@@ -298,7 +384,7 @@ export function createWebSecurity(options: WebSecurityOptions): {
     '/favicon.png'
   ]);
 
-  const authenticate: RequestHandler = (req, res, next) => {
+  const authenticate: RequestHandler = asyncHandler(async (req, res, next) => {
     if (req.path === '/api/health' && req.method === 'GET') {
       next();
       return;
@@ -314,15 +400,26 @@ export function createWebSecurity(options: WebSecurityOptions): {
       return;
     }
 
-    if (isAuthenticated(req)) {
+    // Fast path: valid HMAC session cookie does not invoke scrypt and is never
+    // blocked by failed Basic/login attempts from another client behind a proxy.
+    if (getSessionFromRequest(req)) {
       next();
       return;
     }
 
-    authFailureLimit(req, res, () => {
+    if (!checkAuthNotRateLimited(req, res)) {
+      return;
+    }
+
+    if (await isAuthenticated(req)) {
+      next();
+      return;
+    }
+
+    if (!recordAuthFailure(req, res)) {
       res.status(401).json({ error: 'Authentication required' });
-    });
-  };
+    }
+  });
 
   const mutationGuard: RequestHandler = (req, res, next) => {
     if (!MUTATING_METHODS.has(req.method)) {
@@ -367,9 +464,13 @@ export function createWebSecurity(options: WebSecurityOptions): {
     authenticate,
     mutationGuard,
     mutationRateLimit: createRateLimiter({ prefix: 'mutation', windowMs: 60_000, max: 120 }),
+    authMutationRateLimit: createRateLimiter({ prefix: 'auth-mutation', windowMs: 60_000, max: 30 }),
     expensiveRateLimit: createRateLimiter({ prefix: 'expensive', windowMs: 60_000, max: 20 }),
-    authFailureLimit,
+    checkAuthNotRateLimited,
+    recordAuthFailure,
     verifyPassword,
+    getSessionFromRequest,
+    hasValidSessionCookie,
     isAuthenticated,
     issueSessionCookie,
     clearSessionCookie,

@@ -46,6 +46,7 @@ const MAX_TIMESTAMP_SECONDS = Math.floor(Number.MAX_SAFE_INTEGER / 1000);
 const HEX_32 = /^[0-9a-f]{64}$/i;
 const HEX_64 = /^[0-9a-f]{128}$/i;
 const CURRENCY_CODE = /^[A-Z0-9]{2,16}$/;
+const ORDER_ID_PATTERN = /^[A-Za-z0-9._:-]+$/;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 const NUMBER_TEXT = /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
 
@@ -304,7 +305,7 @@ export function parseOrderEvent(event: NostrEvent, _legacyOption?: boolean): Mos
   const fiatCodeRaw = requiredText(getTagValue(tags, 'f'), NOSTR_EVENT_LIMITS.maxCurrencyLength);
   const fiatCode = fiatCodeRaw?.toUpperCase();
 
-  if (!orderId || !fiatCode || !CURRENCY_CODE.test(fiatCode)) return null;
+  if (!orderId || !ORDER_ID_PATTERN.test(orderId) || !fiatCode || !CURRENCY_CODE.test(fiatCode)) return null;
   if (kindRaw !== 'buy' && kindRaw !== 'sell') return null;
   if (!statusRaw || !VALID_STATUSES.has(statusRaw as OrderStatus)) return null;
 

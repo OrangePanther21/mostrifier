@@ -179,6 +179,21 @@ const MIGRATIONS: Migration[] = [
           ON mostro_nodes(last_seen_at);
       `);
     }
+  },
+  {
+    version: 3,
+    name: 'persisted_revoked_sessions',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS revoked_sessions (
+          session_id TEXT PRIMARY KEY,
+          expires_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_revoked_sessions_expires
+          ON revoked_sessions(expires_at);
+      `);
+    }
   }
 ];
 

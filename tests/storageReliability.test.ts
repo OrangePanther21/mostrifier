@@ -185,6 +185,28 @@ describe('storage event ordering and retention', () => {
     });
     expect(repo.upsertOrder(second, [], 1).accepted).toBe(false);
     expect(repo.getOrder(second.orderKey)).toBeUndefined();
+
+    // Stale non-expiring pending orders without receipts are evicted to prevent permanent cap DoS
+    const stalePending = makeOrder({
+      orderId: 'stale-pending',
+      nodePubkey: 'c'.repeat(64),
+      eventId: '3'.repeat(64),
+      expiresAt: null,
+      expiration: null
+    });
+    database.db.prepare('DELETE FROM tracked_orders').run();
+    expect(repo.upsertOrder(stalePending, [], 1).accepted).toBe(true);
+    database.db
+      .prepare('UPDATE tracked_orders SET updated_at = ? WHERE order_key = ?')
+      .run(Date.now() - 25 * 60 * 60 * 1000, stalePending.orderKey);
+    const freshAfterStale = makeOrder({
+      orderId: 'fresh-after-stale',
+      nodePubkey: 'd'.repeat(64),
+      eventId: '4'.repeat(64)
+    });
+    expect(repo.upsertOrder(freshAfterStale, [], 1).accepted).toBe(true);
+    expect(repo.getOrder(stalePending.orderKey)).toBeUndefined();
+    expect(repo.getOrder(freshAfterStale.orderKey)).toBeDefined();
   });
 
   it('rejects stale metadata independently by source across repository instances', () => {

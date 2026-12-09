@@ -44,6 +44,10 @@ services:
     ports:
       # Loopback-only binding on the VPS!
       - "127.0.0.1:12598:12598"
+    networks:
+      - mostrifier_egress
+      - signal_net
+      - tor_net
     volumes:
       # On Linux, ensure ./data is writable by UID/GID 1000 before first start.
       - ./data:/data:rw
@@ -63,7 +67,7 @@ services:
       SIGNAL_ENABLED: ${SIGNAL_ENABLED:-false}
       SIGNAL_API_URL: ${SIGNAL_API_URL:-http://signal-api:8080}
       SIGNAL_PHONE_NUMBER: ${SIGNAL_PHONE_NUMBER:-}
-      TOR_ENABLED: ${TOR_ENABLED:-false}
+      TOR_ENABLED: ${TOR_ENABLED:-}
       TOR_PROXY: ${TOR_PROXY:-}
       TOR_ROUTE_NOSTR: ${TOR_ROUTE_NOSTR:-true}
       TOR_ROUTE_PRICES: ${TOR_ROUTE_PRICES:-true}
@@ -75,8 +79,8 @@ services:
     image: "${SIGNAL_API_IMAGE:-bbernhard/signal-cli-rest-api:0.102}"
     container_name: mostrifier-signal-api
     restart: unless-stopped
-    security_opt:
-      - no-new-privileges:true
+    # Note: s6-overlay in signal-cli-rest-api uses setuid (s6-overlay-suexec) at boot,
+    # so `no-new-privileges:true` breaks container startup (exit code 2).
     pids_limit: 256
     cpus: 0.50
     mem_limit: 512m
@@ -85,7 +89,10 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    # No host port published: reachable only by Mostrifier over the internal Compose network.
+    # No host port published; isolated from `tor` on its own egress + signal_net bridge.
+    networks:
+      - signal_egress
+      - signal_net
     volumes:
       - ./signal-data:/home/.local/share/signal-cli:rw
     environment:
@@ -109,4 +116,16 @@ services:
       options:
         max-size: "5m"
         max-file: "2"
-    # No host port published: reachable only on the internal Compose network at socks5h://tor:9050.
+    # No host port published; isolated on tor_net + tor_egress (cannot reach signal-api:8080).
+    networks:
+      - tor_egress
+      - tor_net
+
+networks:
+  mostrifier_egress:
+  signal_egress:
+  tor_egress:
+  signal_net:
+    internal: true
+  tor_net:
+    internal: true

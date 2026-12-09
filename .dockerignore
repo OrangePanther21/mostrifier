@@ -7,6 +7,10 @@ data
 .env.local
 tests
 deploy
+!deploy/start9/docker_entrypoint.sh
+!deploy/start9/check-web.sh
+tmp-signal-data
+signal-data
 *.log
 *.md
 *.s9pk

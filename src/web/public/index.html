@@ -97,7 +97,7 @@
       </form>
 
       <div class="auth-footer">
-        <span id="auth-version">⚡ v1.1.1</span>
+        <span id="auth-version">⚡ v1.2.0</span>
         <span id="auth-footer-note">Encrypted session cookie · Auto-locks on sign out</span>
       </div>
     </div>
@@ -150,7 +150,7 @@
       </nav>
 
       <div class="sidebar-footer">
-        <span id="app-version">⚡ v1.1.1</span>
+        <span id="app-version">⚡ v1.2.0</span>
         <div class="sidebar-footer-actions">
           <button class="btn btn-secondary btn-sm" id="theme-toggle" title="Toggle Dark/Light Theme">☀️ Light</button>
           <button class="btn btn-secondary btn-sm" id="logout-btn" title="Lock &amp; Sign Out">🔒</button>
@@ -275,8 +275,8 @@
               </div>
 
               <div style="display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap;">
-                <button class="btn btn-primary btn-sm" id="save-wa-btn">Save WhatsApp Settings</button>
-                <button class="btn btn-danger btn-sm" id="wa-logout-btn">Reset Session / New QR</button>
+                <button class="btn btn-primary btn-sm" id="save-wa-btn">Save Settings</button>
+                <button class="btn btn-danger btn-sm" id="wa-logout-btn" style="display: none;">Unlink / Reset Session</button>
               </div>
             </div>
 
@@ -306,7 +306,7 @@
 
               <div id="tg-account-info" class="form-hint" style="margin-bottom: 12px;"></div>
 
-              <button class="btn btn-primary btn-sm" id="save-tg-btn">Save &amp; Connect Telegram</button>
+              <button class="btn btn-primary btn-sm" id="save-tg-btn">Save Settings</button>
             </div>
           </div>
 
@@ -350,10 +350,13 @@
               <img id="sig-qr-img" src="" alt="Signal Link QR Code">
             </div>
 
-            <div style="display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap;">
-              <button class="btn btn-primary btn-sm" id="save-sig-btn">Save &amp; Connect Signal</button>
+            <div style="display: flex; gap: 10px; margin-top: 14px; flex-wrap: wrap; align-items: center;">
+              <button class="btn btn-primary btn-sm" id="save-sig-btn">Save Settings</button>
               <button class="btn btn-secondary btn-sm" id="sig-link-qr-btn">Link Device (QR)</button>
             </div>
+            <p class="form-hint" id="sig-unlink-hint" style="display: none; margin-top: 8px;">
+              To unlink this device, open Signal on your phone → <strong>Settings</strong> → <strong>Linked Devices</strong> and remove <strong>Mostrifier</strong>.
+            </p>
           </div>
 
           <div class="card">
@@ -779,7 +782,7 @@
         <div class="form-group">
           <label for="rm-tg-chat">Telegram Channel / Group / Chat ID</label>
           <input type="text" id="rm-tg-chat" class="mono" placeholder="@mychannel or -1001234567890">
-          <span class="form-hint">Add your bot as admin with Post &amp; Delete rights for channels/groups.</span>
+          <span class="form-hint">Add your bot as admin with Post &amp; Delete rights. Private channels/supergroups require the <code>-100</code> prefix (e.g. <code>-1001234567890</code>).</span>
         </div>
       </div>
 

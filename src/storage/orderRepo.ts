@@ -5,6 +5,7 @@ import { ChannelType } from '../config/schema.js';
 export const MAX_DELETE_ATTEMPTS = 10;
 export const DEFAULT_MAX_TRACKED_ORDERS = 5000;
 export const DEFAULT_MAX_NODES = 500;
+export const STALE_PENDING_ORDER_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 export interface UpsertOrderResult {
   isNew: boolean;
@@ -152,10 +153,10 @@ export class OrderRepository {
           .prepare('SELECT COUNT(*) AS count FROM tracked_orders')
           .get() as { count: number };
         if (count.count >= cap) {
-          if (!protectedNodes.has(order.nodePubkey.toLowerCase())) {
-            return { isNew: false, previousStatus: null, accepted: false };
-          }
-          this.enforceTrackedOrderCap(cap - 1, protectedNodes);
+          this.enforceTrackedOrderCap(cap - 1, protectedNodes, {
+            allowStalePendingEviction: true,
+            allowActiveUnprotectedPendingEviction: protectedNodes.has(order.nodePubkey.toLowerCase())
+          });
           const afterCleanup = this.database.db
             .prepare('SELECT COUNT(*) AS count FROM tracked_orders')
             .get() as { count: number };
@@ -325,15 +326,26 @@ export class OrderRepository {
 
   enforceTrackedOrderCap(
     maxOrders = DEFAULT_MAX_TRACKED_ORDERS,
-    protectedNodePubkeys: Iterable<string> = []
+    protectedNodePubkeys: Iterable<string> = [],
+    options: {
+      allowStalePendingEviction?: boolean;
+      allowActiveUnprotectedPendingEviction?: boolean;
+      stalePendingMaxAgeMs?: number;
+    } = {}
   ): number {
     const cap = normalizeNonNegativeInteger(maxOrders, DEFAULT_MAX_TRACKED_ORDERS);
     const protectedNodes = new Set(Array.from(protectedNodePubkeys, (pubkey) => pubkey.toLowerCase()));
+    const staleAgeMs = normalizeNonNegativeInteger(
+      options.stalePendingMaxAgeMs ?? STALE_PENDING_ORDER_MAX_AGE_MS,
+      STALE_PENDING_ORDER_MAX_AGE_MS
+    );
 
     const enforce = this.database.db.transaction(() => {
+      const now = Date.now();
+      const staleCutoff = now - staleAgeMs;
       const rows = this.database.db
         .prepare(
-          `SELECT o.order_key, o.node_pubkey, o.status, o.updated_at,
+          `SELECT o.order_key, o.node_pubkey, o.status, o.updated_at, o.expires_at, o.expiration,
                   EXISTS(SELECT 1 FROM sent_messages s WHERE s.order_key = o.order_key) AS has_messages
            FROM tracked_orders o`
         )
@@ -342,20 +354,44 @@ export class OrderRepository {
         node_pubkey: string;
         status: OrderStatus;
         updated_at: number;
+        expires_at: number | null;
+        expiration: number | null;
         has_messages: number;
       }>;
 
       let excess = rows.length - cap;
       if (excess <= 0) return 0;
 
-      // Never evict pending orders or rows with receipts. Pending rows may have
-      // an external send in flight which has not returned its receipt yet.
+      const isStalePending = (row: (typeof rows)[number]): boolean =>
+        row.status === 'pending' &&
+        row.updated_at <= staleCutoff &&
+        (row.expires_at === null || row.expires_at <= now) &&
+        (row.expiration === null || row.expiration <= now);
+
+      // Never evict rows that still have sent_messages receipts.
+      // Evict inactive rows first (unprotected before protected), then stale
+      // non-expiring pending rows (when enabled), and finally unprotected
+      // pending rows only when a protected node needs capacity.
       const candidates = rows
-        .filter((row) => row.status !== 'pending' && !row.has_messages)
+        .filter((row) => {
+          if (row.has_messages) return false;
+          if (row.status !== 'pending') return true;
+          if (options.allowStalePendingEviction && isStalePending(row)) return true;
+          if (
+            options.allowActiveUnprotectedPendingEviction &&
+            !protectedNodes.has(row.node_pubkey.toLowerCase())
+          ) {
+            return true;
+          }
+          return false;
+        })
         .sort((a, b) => {
-          const rank = (row: (typeof rows)[number]) =>
-            (row.status === 'pending' ? 2 : 0) +
-            (protectedNodes.has(row.node_pubkey.toLowerCase()) ? 1 : 0);
+          const rank = (row: (typeof rows)[number]) => {
+            const isProtected = protectedNodes.has(row.node_pubkey.toLowerCase()) ? 1 : 0;
+            if (row.status !== 'pending') return isProtected;
+            if (isStalePending(row)) return 2 + isProtected;
+            return 4 + isProtected;
+          };
           return rank(a) - rank(b) || a.updated_at - b.updated_at || a.order_key.localeCompare(b.order_key);
         });
 
@@ -438,16 +474,38 @@ export class OrderRepository {
     return cleanup();
   }
 
+  cleanupStalePendingOrders(maxAgeMs = STALE_PENDING_ORDER_MAX_AGE_MS, limit = 500): number {
+    const stale = this.getStalePendingOrders(maxAgeMs, limit);
+    if (stale.length === 0) return 0;
+    const remove = this.database.db.prepare(
+      `DELETE FROM tracked_orders
+       WHERE order_key = ?
+         AND status = 'pending'
+         AND order_key NOT IN (SELECT order_key FROM sent_messages)`
+    );
+    return this.database.db.transaction(() => {
+      let deleted = 0;
+      for (const row of stale) {
+        deleted += remove.run(row.order_key).changes;
+      }
+      return deleted;
+    })();
+  }
+
   runRetentionCleanup(options: RetentionCleanupOptions = {}): RetentionCleanupResult {
     const selectedNodes = Array.from(options.selectedNodes ?? []);
     const failedDeletions = this.getExhaustedDeletionCount();
     const inactiveOrders = this.cleanupOldInactiveOrders(
       options.inactiveOrderMaxAgeMs ?? 48 * 60 * 60 * 1000
     );
-    const trackedOrders = this.enforceTrackedOrderCap(
-      options.maxTrackedOrders ?? DEFAULT_MAX_TRACKED_ORDERS,
-      selectedNodes
-    );
+    const stalePending = this.cleanupStalePendingOrders();
+    const trackedOrders =
+      stalePending +
+      this.enforceTrackedOrderCap(
+        options.maxTrackedOrders ?? DEFAULT_MAX_TRACKED_ORDERS,
+        selectedNodes,
+        { allowStalePendingEviction: true }
+      );
     const nodes = this.cleanupOldNodes({
       maxAgeMs: options.nodeMaxAgeMs ?? 30 * 24 * 60 * 60 * 1000,
       protectedPubkeys: selectedNodes,
