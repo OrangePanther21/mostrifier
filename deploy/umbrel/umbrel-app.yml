@@ -2,7 +2,7 @@ manifestVersion: 1
 id: mostrifier
 category: finance
 name: Mostrifier
-version: "1.2.1"
+version: "1.2.2"
 tagline: Real-time WhatsApp, Telegram & Signal alerts for Mostro P2P orders
 description: >-
   Monitor Mostro P2P order books over Nostr (NIP-69)
@@ -40,8 +40,9 @@ permissions: []
 submitter: Orange Panther
 submission: https://github.com/getumbrel/umbrel-apps
 releaseNotes: >-
-  Version 1.2.1 - Configurable Daily Summary Premium Calculation
+  Version 1.2.2 - Reliability & Security Hardening
 
-  - Track order completion status (`success`/`canceled`/`expired`) in 24h offer stats (SQLite schema v4)
-  - Compute outlier-resistant 24h median premiums for completed trades and listed offers
-  - Add Premium Calculation Source setting in Daily Summary (completed trades with listed fallback, completed trades only, or all listed offers) and label output as settled vs listed
+  - Fix 24h offer stats bucketing by clamped Nostr timestamps and median premium labeling
+  - Harden Tor proxy credential validation, masking, fail-closed routing, and .onion relay cleanup
+  - Improve Signal group/recipient error handling, remote-delete status handling, and 30s channel recovery loop
+  - Fix Telegram stale-start guard, redact secrets in error strings, and harden auth/password rate-limit locking

@@ -1,7 +1,7 @@
 id: mostrifier
 title: Mostrifier
-version: 1.2.1
-release-notes: Add configurable Daily Summary premium calculation source (completed trades with listed fallback, completed only, or all listed offers) using outlier-resistant 24h medians.
+version: 1.2.2
+release-notes: Harden Tor proxy credential masking and fail-closed routing, Signal delivery and recovery loop reliability, 24h stats bucketing, secret redaction, and auth lockout concurrency.
 license: mit
 wrapper-repo: https://github.com/OrangePanther21/mostrifier
 upstream-repo: https://github.com/OrangePanther21/mostrifier
