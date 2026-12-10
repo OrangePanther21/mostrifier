@@ -26,8 +26,13 @@ import { PriceService } from '../pricing/priceService.js';
 import { DailySummaryScheduler, resolveAllowedNodes } from '../scheduler/dailySummary.js';
 import { OrderRepository } from '../storage/orderRepo.js';
 import { StatsRepository } from '../storage/statsRepo.js';
-import { LogEntry, logger } from '../utils/logger.js';
-import { normalizeTorProxyUrl, TorProxyManager } from '../utils/tor.js';
+import { LogEntry, logger, redactSecrets } from '../utils/logger.js';
+import {
+  hasTorProxyCredentials,
+  maskTorProxyUrl,
+  normalizeTorProxyUrl,
+  TorProxyManager
+} from '../utils/tor.js';
 import { APP_VERSION } from '../utils/version.js';
 import { AuthStore } from './authStore.js';
 import { asyncHandler, createWebSecurity } from './security.js';
@@ -230,6 +235,11 @@ export class WebServer {
     return {
       ...cfg,
       isFirstRun: this.deps.configStore.getIsFirstRun(),
+      tor: {
+        ...cfg.tor,
+        proxyUrl: maskTorProxyUrl(cfg.tor.proxyUrl),
+        hasCredentials: hasTorProxyCredentials(cfg.tor.proxyUrl)
+      },
       channels: {
         whatsapp: cfg.channels.whatsapp,
         telegram: {
@@ -378,19 +388,25 @@ export class WebServer {
           return;
         }
 
+        // Reserve the attempt BEFORE the async scrypt check (parallel-guess safe);
+        // refund it if the current password was valid.
+        if (!this.security.reserveAuthAttempt(req, res)) {
+          return;
+        }
+
         try {
           await this.authStore.changePassword(currentPassword, newPassword);
         } catch (err) {
           const message = err instanceof Error ? err.message : 'Unable to update password';
           if (message === 'Current password is incorrect') {
-            if (!this.security.recordAuthFailure(req, res)) {
-              res.status(401).json({ error: message });
-            }
+            res.status(401).json({ error: message });
             return;
           }
+          this.security.releaseAuthAttempt(req);
           res.status(400).json({ error: message });
           return;
         }
+        this.security.releaseAuthAttempt(req);
 
         // Close existing SSE streams and rotate the caller's session cookie so other devices are signed out
         for (const clientRes of Array.from(this.sseClients.keys())) {
@@ -424,7 +440,8 @@ export class WebServer {
         nextDailySummaryTime: this.deps.summaryScheduler.getNextRunTime(),
         tor: {
           enabled: cfg.tor.enabled,
-          proxyUrl: cfg.tor.proxyUrl,
+          proxyUrl: maskTorProxyUrl(cfg.tor.proxyUrl),
+          hasCredentials: hasTorProxyCredentials(cfg.tor.proxyUrl),
           routeNostr: cfg.tor.routeNostr,
           routePrices: cfg.tor.routePrices,
           routeTelegram: cfg.tor.routeTelegram,
@@ -469,10 +486,21 @@ export class WebServer {
           body.channels.telegram.botToken = current.channels.telegram.botToken;
         }
 
-        // Normalize Tor proxy URL if supplied
+        // Normalize Tor proxy URL if supplied. If the caller echoed back the masked
+        // host:port while saved credentials exist, preserve those credentials.
         if (body.tor?.proxyUrl !== undefined) {
           const rawProxy = body.tor.proxyUrl.trim();
-          body.tor.proxyUrl = rawProxy ? normalizeTorProxyUrl(rawProxy) : '';
+          const normalizedProxy = rawProxy ? normalizeTorProxyUrl(rawProxy) : '';
+          if (
+            normalizedProxy &&
+            !hasTorProxyCredentials(normalizedProxy) &&
+            hasTorProxyCredentials(current.tor.proxyUrl) &&
+            normalizedProxy === maskTorProxyUrl(current.tor.proxyUrl)
+          ) {
+            body.tor.proxyUrl = current.tor.proxyUrl;
+          } else {
+            body.tor.proxyUrl = normalizedProxy;
+          }
         }
 
         const nextTor = body.tor ? { ...current.tor, ...body.tor } : current.tor;
@@ -514,7 +542,7 @@ export class WebServer {
         const updated = this.deps.configStore.update(body);
         res.json({ success: true, config: this.sanitizeConfigForApi(updated) });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = err instanceof Error ? redactSecrets(err.message) : redactSecrets(String(err));
         res.status(400).json({ error: msg });
       }
     });
@@ -524,12 +552,29 @@ export class WebServer {
       '/api/tor/test',
       this.security.expensiveRateLimit,
       asyncHandler(async (req: Request, res: Response) => {
-        const proxyUrl = typeof req.body?.proxyUrl === 'string' ? req.body.proxyUrl.trim() : undefined;
+        const rawProxyUrl = typeof req.body?.proxyUrl === 'string' ? req.body.proxyUrl.trim() : undefined;
+        const currentTor = this.deps.configStore.get().tor;
+        // If the UI submitted the masked saved proxy URL unchanged, test the
+        // saved URL (with its credentials) rather than dropping credentials.
+        let proxyUrl = rawProxyUrl;
+        if (
+          rawProxyUrl &&
+          !hasTorProxyCredentials(rawProxyUrl) &&
+          hasTorProxyCredentials(currentTor.proxyUrl)
+        ) {
+          try {
+            if (normalizeTorProxyUrl(rawProxyUrl) === maskTorProxyUrl(currentTor.proxyUrl)) {
+              proxyUrl = undefined;
+            }
+          } catch {
+            // Let testConnection report the validation error below.
+          }
+        }
         const tempManager = this.deps.torProxy ? null : new TorProxyManager();
         const manager = this.deps.torProxy ?? tempManager!;
         try {
           if (tempManager) {
-            tempManager.configure(this.deps.configStore.get().tor);
+            tempManager.configure(currentTor);
           }
           const result = await manager.testConnection(proxyUrl);
           res.status(result.ok ? 200 : 502).json(result);
@@ -717,7 +762,7 @@ export class WebServer {
           await channel.sendTest(parsed);
           res.json({ success: true, message: `Test message sent via ${channel.name}!` });
         } catch (err) {
-          const message = err instanceof z.ZodError ? 'Invalid route configuration' : String(err);
+          const message = err instanceof z.ZodError ? 'Invalid route configuration' : redactSecrets(String(err));
           res.status(400).json({ error: message });
         }
       })

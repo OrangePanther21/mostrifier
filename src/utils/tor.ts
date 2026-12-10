@@ -2,7 +2,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { TorConfig } from '../config/schema.js';
-import { logger } from './logger.js';
+import { logger, redactSecrets } from './logger.js';
 
 const log = logger.child('tor');
 
@@ -41,6 +41,35 @@ export function normalizeTorProxyUrl(raw: string): string {
 export function isOnionHostname(hostname: string): boolean {
   const clean = hostname.trim().toLowerCase().replace(/\.$/, '');
   return clean.endsWith('.onion') && clean.length > '.onion'.length;
+}
+
+/**
+ * Masks credentials embedded in a Tor proxy URL for API responses so secrets
+ * are never returned in plain text while preserving host/port visibility.
+ */
+export function maskTorProxyUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (!parsed.username && !parsed.password) return trimmed;
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return trimmed.replace(/\/\/[^/@\s]*@/, '//');
+  }
+}
+
+export function hasTorProxyCredentials(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return Boolean(parsed.username || parsed.password);
+  } catch {
+    return /\/\/[^/@\s]*@/.test(trimmed);
+  }
 }
 
 export interface TorTestResult {
@@ -279,9 +308,16 @@ export class TorProxyManager {
           ok: false,
           isTor: false,
           latencyMs: Date.now() - started,
-          error: err instanceof Error ? err.message : 'Invalid Tor proxy URL'
+          error: redactSecrets(err instanceof Error ? err.message : 'Invalid Tor proxy URL')
         };
       }
+    } else if (this.configError) {
+      return {
+        ok: false,
+        isTor: false,
+        latencyMs: Date.now() - started,
+        error: redactSecrets(this.configError)
+      };
     }
     if (!testUrl) {
       return {
@@ -323,7 +359,7 @@ export class TorProxyManager {
         ok: false,
         isTor: false,
         latencyMs: Date.now() - started,
-        error: err instanceof Error ? err.message : String(err)
+        error: redactSecrets(err instanceof Error ? err.message : String(err))
       };
     } finally {
       try {

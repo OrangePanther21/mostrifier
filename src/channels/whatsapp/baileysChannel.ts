@@ -16,7 +16,7 @@ import QRCode from 'qrcode';
 import qrcodeTerminal from 'qrcode-terminal';
 import { ChannelType, RouteRule } from '../../config/schema.js';
 import { resolveDataDir, securePrivateDirectory } from '../../storage/db.js';
-import { logger } from '../../utils/logger.js';
+import { logger, redactSecrets } from '../../utils/logger.js';
 import { TorProxyManager } from '../../utils/tor.js';
 import {
   ChannelConnectionState,
@@ -291,7 +291,7 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
       });
     } catch (err) {
       if (!this.enabled || this.generation !== generation) return;
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       log.error('WhatsApp connection initialization failed', { error: msg });
       this.setState('error', msg);
       this.scheduleReconnect(10000, generation);

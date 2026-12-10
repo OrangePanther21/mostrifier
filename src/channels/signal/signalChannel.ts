@@ -617,10 +617,19 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
       ).join(', ');
       const isGroup = route.signalTarget?.kind === 'group';
       // For a group the sidecar reports one entry per member that could not be
-      // reached. Fail the send only when every other member failed; a partial
-      // failure still reached the group, so keep the receipt (and log it).
-      const memberCount = this.groupCache.items.find((g) => g.id === recipient)?.membersCount ?? 0;
-      const allFailed = !isGroup || (memberCount > 0 && failures.length >= Math.max(1, memberCount - 1));
+      // reached. Fail the send when every other member failed, or when we don't
+      // know the group's size yet (refreshing the group list once if missing).
+      let groupInfo = isGroup ? this.groupCache.items.find((g) => g.id === recipient) : undefined;
+      if (isGroup && !groupInfo) {
+        try {
+          const groups = await this.listGroups(false);
+          groupInfo = groups.find((g) => g.id === recipient);
+        } catch {
+          // Ignore lookup error and fail conservatively below.
+        }
+      }
+      const memberCount = groupInfo?.membersCount ?? 0;
+      const allFailed = !isGroup || memberCount === 0 || failures.length >= Math.max(1, memberCount - 1);
       if (allFailed) {
         throw new Error(`Signal delivery failed (${reasons})`);
       }

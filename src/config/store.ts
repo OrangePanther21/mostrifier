@@ -73,11 +73,16 @@ export class ConfigStore extends EventEmitter {
     let signalApiUrl = (process.env.SIGNAL_API_URL || 'http://signal-api:8080').trim();
     try {
       const parsedSignalUrl = new URL(signalApiUrl);
-      if (!['http:', 'https:'].includes(parsedSignalUrl.protocol) || !parsedSignalUrl.hostname) {
+      if (
+        !['http:', 'https:'].includes(parsedSignalUrl.protocol) ||
+        !parsedSignalUrl.hostname ||
+        parsedSignalUrl.username ||
+        parsedSignalUrl.password
+      ) {
         throw new Error('unsupported');
       }
     } catch {
-      log.warn('Ignoring invalid SIGNAL_API_URL (expected http:// or https://); using the default');
+      log.warn('Ignoring invalid SIGNAL_API_URL (expected http:// or https:// without credentials); using the default');
       signalApiUrl = 'http://signal-api:8080';
     }
     const signalPhoneNumber = (process.env.SIGNAL_PHONE_NUMBER || '').trim();

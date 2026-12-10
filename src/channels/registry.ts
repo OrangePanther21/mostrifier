@@ -66,17 +66,21 @@ export class ChannelRegistry extends EventEmitter {
   startRecoveryLoop(intervalMs = RECOVERY_INTERVAL_MS): void {
     if (this.recoveryTimer) return;
     this.recoveryTimer = setInterval(() => {
-      const cfg = this.latestConfig;
-      if (!cfg) return;
+      if (!this.latestConfig) return;
       const needsRecovery = this.getAll().some((c) => {
         const status = c.getStatus();
         if (!status.enabled || c.id === 'whatsapp') return false;
         return status.state === 'error' || status.state === 'disconnected';
       });
       if (!needsRecovery) return;
-      this.syncWithConfig(cfg).catch((err) =>
-        log.warn('Channel recovery attempt failed', { error: String(err) })
-      );
+      // Enqueue behind any active sync and always read the latest config at
+      // execution time so recovery can never replay an older snapshot.
+      const run = this.syncChain.catch(() => undefined).then(() => {
+        if (!this.latestConfig) return;
+        return this.applyConfig(this.latestConfig);
+      });
+      this.syncChain = run;
+      run.catch((err) => log.warn('Channel recovery attempt failed', { error: String(err) }));
     }, intervalMs);
     this.recoveryTimer.unref?.();
   }

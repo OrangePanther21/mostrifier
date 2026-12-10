@@ -51,12 +51,17 @@ const SignalApiUrlSchema = z
       if (value === '') return true;
       try {
         const parsed = new URL(value);
-        return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.hostname);
+        return (
+          (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+          Boolean(parsed.hostname) &&
+          !parsed.username &&
+          !parsed.password
+        );
       } catch {
         return false;
       }
     },
-    { message: 'Signal API URL must be a valid http:// or https:// URL' }
+    { message: 'Signal API URL must be a valid http:// or https:// URL without credentials' }
   );
 
 export const RouteRuleSchema = z.object({

@@ -5,7 +5,7 @@ import { SignalChannel, normalizeSignalApiUrl } from '../src/channels/signal/sig
 import { ChannelMessagePayload, ChannelStatus, NotificationChannel, SentMessageReceipt } from '../src/channels/types.js';
 import { AppConfigSchema, RouteRule } from '../src/config/schema.js';
 import { redactSecrets } from '../src/utils/logger.js';
-import { normalizeTorProxyUrl, TorProxyManager } from '../src/utils/tor.js';
+import { maskTorProxyUrl, normalizeTorProxyUrl, TorProxyManager } from '../src/utils/tor.js';
 import { NostrRelayPool } from '../src/nostr/relayPool.js';
 import { createFailureLimiter } from '../src/web/security.js';
 import { AppDatabase } from '../src/storage/db.js';
@@ -52,6 +52,26 @@ describe('Tor proxy hardening', () => {
     expect(manager.getConfigError()).toMatch(/percent-escape/i);
     // Fail closed: enabled targets must not silently fall back to clearnet.
     expect(() => manager.getAgentFor('nostr')).toThrow();
+    manager.destroy();
+  });
+
+  it('masks Tor proxy credentials and returns friendly configError from testConnection()', async () => {
+    expect(maskTorProxyUrl('socks5h://user:secretpass@127.0.0.1:9050')).toBe('socks5h://127.0.0.1:9050');
+    expect(maskTorProxyUrl('socks5h://127.0.0.1:9050')).toBe('socks5h://127.0.0.1:9050');
+
+    const manager = new TorProxyManager();
+    manager.configure({
+      enabled: true,
+      proxyUrl: 'socks5h://user:p%ss@127.0.0.1:9050',
+      routeNostr: true,
+      routePrices: true,
+      routeTelegram: true,
+      routeWhatsApp: false
+    });
+    const res = await manager.testConnection();
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/percent-escape/i);
+    expect(res.error).not.toContain('p%ss');
     manager.destroy();
   });
 
@@ -150,18 +170,27 @@ describe('channel registry recovery', () => {
     expect(signal.starts).toBe(1);
   });
 
-  it('retries failed channels from the recovery loop', async () => {
+  it('retries failed channels from the recovery loop using the latest config', async () => {
     vi.useFakeTimers();
     const registry = new ChannelRegistry();
     const signal = new FakeChannel('signal');
+    const seenUrls: string[] = [];
+    signal.configure = ((_enabled: boolean, apiUrl: string) => {
+      seenUrls.push(apiUrl);
+      return { changed: false };
+    }) as never;
     registry.register(signal as unknown as NotificationChannel);
-    const cfg = AppConfigSchema.parse({ channels: { signal: { enabled: true } } });
+    const cfg1 = AppConfigSchema.parse({ channels: { signal: { enabled: true, apiUrl: 'http://signal-1:8080' } } });
+    const cfg2 = AppConfigSchema.parse({ channels: { signal: { enabled: true, apiUrl: 'http://signal-2:8080' } } });
     signal.state = 'connected';
-    await registry.syncWithConfig(cfg);
+    await registry.syncWithConfig(cfg1);
     signal.state = 'error'; // sidecar went away / was not up yet
     registry.startRecoveryLoop(1000);
+    await registry.syncWithConfig(cfg2);
+    signal.state = 'error';
     await vi.advanceTimersByTimeAsync(1500);
-    expect(signal.starts).toBe(1);
+    expect(signal.starts).toBe(2);
+    expect(seenUrls[seenUrls.length - 1]).toBe('http://signal-2:8080');
     registry.stopRecoveryLoop();
   });
 });
@@ -173,9 +202,10 @@ describe('Signal channel correctness', () => {
     return { channel, fetchMock };
   }
 
-  it('treats per-recipient failures in an HTTP 201 send response as a failed send', async () => {
+  it('treats per-recipient failures in an HTTP 201 send response as a failed send (contact and uncached groupId)', async () => {
     const { channel } = makeChannel((url) => {
       if (url.endsWith('/v1/accounts')) return jsonResponse(['+420111222333']);
+      if (url.includes('/v1/groups/')) return jsonResponse([]);
       if (url.endsWith('/v2/send')) {
         return jsonResponse([{ timestamp: '1700000000000', errors: { recipients: [{ reason: 'UNREGISTERED_FAILURE' }] } }], 201);
       }
@@ -184,6 +214,14 @@ describe('Signal channel correctness', () => {
     channel.configure(true, 'http://signal-api:8080', '');
     await channel.start();
     await expect(channel.send(contactRoute, { text: 'hi' } as ChannelMessagePayload)).rejects.toThrow(/UNREGISTERED_FAILURE/);
+
+    const groupByIdRoute: RouteRule = {
+      ...groupRoute,
+      signalTarget: { kind: 'group', groupId: 'group.UNCACHED' }
+    };
+    await expect(channel.send(groupByIdRoute, { text: 'hi' } as ChannelMessagePayload)).rejects.toThrow(
+      /UNREGISTERED_FAILURE/
+    );
   });
 
   it('does not report a remote delete as done on a bare 404 and does not fabricate timestamps', async () => {

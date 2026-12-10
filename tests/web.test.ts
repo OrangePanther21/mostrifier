@@ -12,6 +12,7 @@ import { WebServer } from '../src/web/server.js';
 
 describe('Web Server API Integration', () => {
   let db: AppDatabase;
+  let configStore: ConfigStore;
   let webServer: WebServer;
   let monitor: MockMostroMonitor;
   const port = 18765;
@@ -26,7 +27,7 @@ describe('Web Server API Integration', () => {
 
   beforeAll(async () => {
     db = new AppDatabase(':memory:');
-    const configStore = new ConfigStore(db);
+    configStore = new ConfigStore(db);
     const orderRepo = new OrderRepository(db);
     const statsRepo = new StatsRepository(db);
     const channels = new ChannelRegistry();
@@ -518,6 +519,56 @@ describe('Web Server API Integration', () => {
       })
     });
     expect(badUrlRes.status).toBe(400);
+
+    const credSignalUrlRes = await apiFetch('/api/config', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        channels: {
+          signal: {
+            enabled: true,
+            apiUrl: 'http://user:secret@signal-api:8080'
+          }
+        }
+      })
+    });
+    expect(credSignalUrlRes.status).toBe(400);
+
+    // Tor proxy credentials are masked in GET /api/config and /api/status, and preserved on PATCH round-trip
+    const torSaveRes = await apiFetch('/api/config', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tor: {
+          enabled: false,
+          proxyUrl: 'socks5h://toruser:torsecret@127.0.0.1:9050'
+        }
+      })
+    });
+    expect(torSaveRes.status).toBe(200);
+    const torSaved = await torSaveRes.json();
+    expect(torSaved.config.tor.proxyUrl).toBe('socks5h://127.0.0.1:9050');
+    expect(torSaved.config.tor.hasCredentials).toBe(true);
+    expect(JSON.stringify(torSaved)).not.toContain('torsecret');
+
+    const statusAfterTor = await (await apiFetch('/api/status')).json();
+    expect(statusAfterTor.tor.proxyUrl).toBe('socks5h://127.0.0.1:9050');
+    expect(statusAfterTor.tor.hasCredentials).toBe(true);
+    expect(JSON.stringify(statusAfterTor)).not.toContain('torsecret');
+
+    // Echoing back the masked proxyUrl while toggling another Tor flag preserves stored credentials
+    const torRoundTripRes = await apiFetch('/api/config', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tor: {
+          proxyUrl: 'socks5h://127.0.0.1:9050',
+          routePrices: false
+        }
+      })
+    });
+    expect(torRoundTripRes.status).toBe(200);
+    expect(configStore.get().tor.proxyUrl).toBe('socks5h://toruser:torsecret@127.0.0.1:9050');
 
     const groupsRes = await apiFetch('/api/channels/signal/groups');
     expect(groupsRes.status).toBe(200);
