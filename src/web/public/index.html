@@ -97,7 +97,7 @@
       </form>
 
       <div class="auth-footer">
-        <span id="auth-version">⚡ v1.2.0</span>
+        <span id="auth-version">⚡ v1.2.1</span>
         <span id="auth-footer-note">Encrypted session cookie · Auto-locks on sign out</span>
       </div>
     </div>
@@ -150,7 +150,7 @@
       </nav>
 
       <div class="sidebar-footer">
-        <span id="app-version">⚡ v1.2.0</span>
+        <span id="app-version">⚡ v1.2.1</span>
         <div class="sidebar-footer-actions">
           <button class="btn btn-secondary btn-sm" id="theme-toggle" title="Toggle Dark/Light Theme">☀️ Light</button>
           <button class="btn btn-secondary btn-sm" id="logout-btn" title="Lock &amp; Sign Out">🔒</button>
@@ -505,6 +505,15 @@
                 <div class="switch-row">
                   <span class="switch-label">Include Average Buy/Sell Premiums</span>
                   <label class="switch"><input type="checkbox" id="ds-sec-premium"><span class="slider"></span></label>
+                </div>
+                <div class="form-group" id="ds-premium-source-group">
+                  <label for="ds-premium-source">Premium Calculation Source</label>
+                  <select id="ds-premium-source">
+                    <option value="completed_fallback">Completed trades (fallback to listed offers)</option>
+                    <option value="completed_only">Completed trades only</option>
+                    <option value="all_listed">All listed offers</option>
+                  </select>
+                  <span class="form-hint">Uses the 24h median premium to prevent outlier offers from skewing the summary.</span>
                 </div>
                 <div class="switch-row">
                   <span class="switch-label">Include Mostro Node Health</span>

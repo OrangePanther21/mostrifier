@@ -194,6 +194,27 @@ const MIGRATIONS: Migration[] = [
           ON revoked_sessions(expires_at);
       `);
     }
+  },
+  {
+    version: 4,
+    name: 'stats_offer_status',
+    up: (db) => {
+      const statsColumns = new Set(
+        (db.pragma('table_info(stats_offers)') as Array<{ name: string }>).map((column) => column.name)
+      );
+      if (!statsColumns.has('status')) {
+        db.exec("ALTER TABLE stats_offers ADD COLUMN status TEXT NOT NULL DEFAULT 'pending'");
+      }
+      db.exec(`
+        UPDATE stats_offers
+        SET status = COALESCE(
+          (SELECT t.status FROM tracked_orders t WHERE t.order_key = stats_offers.order_key),
+          status
+        );
+        CREATE INDEX IF NOT EXISTS idx_stats_offers_bucket_status
+          ON stats_offers(hour_bucket, status);
+      `);
+    }
   }
 ];
 

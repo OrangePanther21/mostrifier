@@ -482,6 +482,7 @@ function renderConfig() {
   $('ds-sec-move').checked = Boolean(ds.sections.priceMovement);
   $('ds-sec-offers').checked = Boolean(ds.sections.offerStats);
   $('ds-sec-premium').checked = Boolean(ds.sections.premiumAnalysis);
+  $('ds-premium-source').value = ds.premiumSource || 'completed_fallback';
   $('ds-sec-health').checked = Boolean(ds.sections.nodeHealth);
   $('ds-closing-mode').value = ds.closingMode || 'none';
   $('ds-closing-msg').value = ds.closingMessage || '';
@@ -490,6 +491,7 @@ function renderConfig() {
       ? ds.randomMessages.join('\n')
       : (state.meta?.defaultClosingMessages || []).join('\n');
   toggleClosingFields();
+  togglePremiumSourceField();
 
   renderRoutes();
   updateSaveButtonsState();
@@ -548,6 +550,7 @@ function updateSaveButtonsState() {
     dsForm.time !== (ds.time || '09:00') ||
     dsForm.timezone !== (ds.timezone || 'UTC') ||
     dsForm.maxCurrencies !== (ds.maxCurrencies || 3) ||
+    dsForm.premiumSource !== (ds.premiumSource || 'completed_fallback') ||
     dsForm.sections.btcPrice !== Boolean(ds.sections.btcPrice) ||
     dsForm.sections.priceMovement !== Boolean(ds.sections.priceMovement) ||
     dsForm.sections.offerStats !== Boolean(ds.sections.offerStats) ||
@@ -588,6 +591,13 @@ function toggleClosingFields() {
   const mode = $('ds-closing-mode').value;
   $('ds-fixed-group').style.display = mode === 'fixed' ? 'flex' : 'none';
   $('ds-random-group').style.display = mode === 'random' ? 'flex' : 'none';
+}
+
+function togglePremiumSourceField() {
+  const group = $('ds-premium-source-group');
+  if (group) {
+    group.style.display = $('ds-sec-premium').checked ? 'flex' : 'none';
+  }
 }
 
 function renderRoutes() {
@@ -963,6 +973,7 @@ function readDailySummaryForm() {
     time: $('ds-time').value || '09:00',
     timezone: $('ds-timezone').value || 'UTC',
     maxCurrencies: Math.min(10, Math.max(1, parseInt($('ds-max-currencies').value, 10) || 3)),
+    premiumSource: $('ds-premium-source').value || 'completed_fallback',
     sections: {
       btcPrice: $('ds-sec-price').checked,
       priceMovement: $('ds-sec-move').checked,
@@ -1080,6 +1091,7 @@ function bindEvents() {
     'ds-sec-move',
     'ds-sec-offers',
     'ds-sec-premium',
+    'ds-premium-source',
     'ds-sec-health',
     'ds-closing-mode',
     'ds-closing-msg',
@@ -1256,9 +1268,10 @@ function bindEvents() {
   });
 
   // Daily summary
-  ['ds-sec-price', 'ds-sec-move', 'ds-sec-offers', 'ds-sec-premium', 'ds-sec-health', 'ds-closing-mode', 'ds-preview-lang', 'ds-max-currencies'].forEach((id) => {
+  ['ds-sec-price', 'ds-sec-move', 'ds-sec-offers', 'ds-sec-premium', 'ds-premium-source', 'ds-sec-health', 'ds-closing-mode', 'ds-preview-lang', 'ds-max-currencies'].forEach((id) => {
     $(id).addEventListener('change', () => {
       if (id === 'ds-closing-mode') toggleClosingFields();
+      if (id === 'ds-sec-premium') togglePremiumSourceField();
       refreshSummaryPreview();
     });
   });

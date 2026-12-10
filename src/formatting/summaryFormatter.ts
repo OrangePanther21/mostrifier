@@ -1,7 +1,7 @@
-import { DailySummaryConfig, Language } from '../config/schema.js';
+import { DailySummaryConfig, Language, PremiumSource } from '../config/schema.js';
 import { MostroNodeInfo } from '../nostr/types.js';
 import { CurrencyPriceData } from '../pricing/priceService.js';
-import { Stats24h } from '../storage/statsRepo.js';
+import { CurrencyStats24h, Stats24h } from '../storage/statsRepo.js';
 import { selectClosingMessage } from './closingMessages.js';
 
 const STRINGS: Record<
@@ -15,6 +15,8 @@ const STRINGS: Record<
     sell: string;
     volume: string;
     avgPremium: string;
+    premiumSettled: string;
+    premiumListed: string;
     nodeHealth: string;
     priceUnavailable: string;
     moreCurrencies: (count: number, orders: number) => string;
@@ -29,6 +31,8 @@ const STRINGS: Record<
     sell: 'SELL',
     volume: 'Volume',
     avgPremium: 'Avg Premium',
+    premiumSettled: 'settled',
+    premiumListed: 'listed',
     nodeHealth: 'Mostro Node Health',
     priceUnavailable: 'Price unavailable',
     moreCurrencies: (count, orders) =>
@@ -43,6 +47,8 @@ const STRINGS: Record<
     sell: 'VENTA',
     volume: 'Volumen',
     avgPremium: 'Prima Promedio',
+    premiumSettled: 'completadas',
+    premiumListed: 'publicadas',
     nodeHealth: 'Salud de Nodos Mostro',
     priceUnavailable: 'Precio no disponible',
     moreCurrencies: (count, orders) =>
@@ -65,6 +71,27 @@ function formatSats(sats: number): string {
   if (sats >= 1_000_000) return `${(sats / 1_000_000).toFixed(2)}M sats`;
   if (sats >= 1_000) return `${(sats / 1_000).toFixed(1)}K sats`;
   return `${Math.round(sats)} sats`;
+}
+
+function resolveCurrencyPremiums(
+  cStats: CurrencyStats24h,
+  source: PremiumSource
+): { buyAvg: number | null; sellAvg: number | null; basis: 'settled' | 'listed' } {
+  const completedBuy = cStats.completedPremiums?.buy.avg ?? null;
+  const completedSell = cStats.completedPremiums?.sell.avg ?? null;
+  const hasCompleted = completedBuy !== null || completedSell !== null;
+
+  if (source === 'completed_only') {
+    return { buyAvg: completedBuy, sellAvg: completedSell, basis: 'settled' };
+  }
+  if (source === 'completed_fallback' && hasCompleted) {
+    return { buyAvg: completedBuy, sellAvg: completedSell, basis: 'settled' };
+  }
+  return {
+    buyAvg: cStats.premiums.buy.avg,
+    sellAvg: cStats.premiums.sell.avg,
+    basis: 'listed'
+  };
 }
 
 export function selectTopCurrencies(
@@ -185,14 +212,16 @@ export function formatDailySummary(params: {
       }
 
       if (sections.premiumAnalysis) {
-        const buyAvg = cStats.premiums.buy.avg;
-        const sellAvg = cStats.premiums.sell.avg;
+        const premiumSource: PremiumSource = summaryConfig.premiumSource ?? 'completed_fallback';
+        const { buyAvg, sellAvg, basis } = resolveCurrencyPremiums(cStats, premiumSource);
         if (buyAvg !== null || sellAvg !== null) {
           const parts: string[] = [];
           if (buyAvg !== null) parts.push(`${buyAvg >= 0 ? '+' : ''}${buyAvg.toFixed(1)}% (${s.buy})`);
           if (sellAvg !== null) parts.push(`${sellAvg >= 0 ? '+' : ''}${sellAvg.toFixed(1)}% (${s.sell})`);
-          wa.push(`*${s.avgPremium}:* ${parts.join(' / ')}`);
-          tg.push(`<b>${escapeHtml(s.avgPremium)}:</b> ${escapeHtml(parts.join(' / '))}`);
+          const basisTag = basis === 'settled' ? s.premiumSettled : s.premiumListed;
+          const label = `${s.avgPremium} (${basisTag})`;
+          wa.push(`*${label}:* ${parts.join(' / ')}`);
+          tg.push(`<b>${escapeHtml(label)}:</b> ${escapeHtml(parts.join(' / '))}`);
         }
       }
 

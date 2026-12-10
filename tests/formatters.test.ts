@@ -201,4 +201,92 @@ describe('Formatters (Order & Daily Summary)', () => {
     expect(summary.whatsappText).not.toContain('*ARS:*');
     expect(summary.whatsappText).toContain('+2 more currencies (3 orders)');
   });
+
+  it('respects premiumSource setting (completed_fallback, completed_only, all_listed) in EN and ES', () => {
+    const baseStats = {
+      offersByCurrency: {
+        USD: {
+          buyCount: 3,
+          sellCount: 3,
+          completedBuyCount: 1,
+          completedSellCount: 1,
+          totalVolumeSats: 1_000_000,
+          premiums: {
+            buy: { min: 0, max: 20, avg: 5.0 },
+            sell: { min: 1, max: 30, avg: 6.0 }
+          },
+          completedPremiums: {
+            buy: { min: 1, max: 1, avg: 1.0 },
+            sell: { min: 2, max: 2, avg: 2.0 }
+          }
+        },
+        CZK: {
+          buyCount: 2,
+          sellCount: 1,
+          completedBuyCount: 0,
+          completedSellCount: 0,
+          totalVolumeSats: 500_000,
+          premiums: {
+            buy: { min: -1, max: 1, avg: 0.0 },
+            sell: { min: 3, max: 3, avg: 3.0 }
+          },
+          completedPremiums: {
+            buy: { min: null, max: null, avg: null },
+            sell: { min: null, max: null, avg: null }
+          }
+        }
+      },
+      nodesSorted: []
+    };
+    const prices = [
+      { currency: 'USD', price: 95000, change24h: 0, source: 'mostro-nostr' as const },
+      { currency: 'CZK', price: 2200000, change24h: 0, source: 'mostro-nostr' as const }
+    ];
+
+    // completed_fallback: uses settled for USD, falls back to listed for CZK
+    const fallbackEn = formatDailySummary({
+      stats: baseStats,
+      prices,
+      currencies: ['USD', 'CZK'],
+      nodesByPubkey: new Map(),
+      summaryConfig: DailySummaryConfigSchema.parse({
+        enabled: true,
+        premiumSource: 'completed_fallback'
+      }),
+      language: 'EN'
+    });
+    expect(fallbackEn.whatsappText).toContain('*Avg Premium (settled):* +1.0% (BUY) / +2.0% (SELL)');
+    expect(fallbackEn.whatsappText).toContain('*Avg Premium (listed):* +0.0% (BUY) / +3.0% (SELL)');
+
+    // completed_only: shows settled for USD and omits premium line for CZK
+    const completedOnlyEs = formatDailySummary({
+      stats: baseStats,
+      prices,
+      currencies: ['USD', 'CZK'],
+      nodesByPubkey: new Map(),
+      summaryConfig: DailySummaryConfigSchema.parse({
+        enabled: true,
+        premiumSource: 'completed_only'
+      }),
+      language: 'ES'
+    });
+    expect(completedOnlyEs.whatsappText).toContain('*Prima Promedio (completadas):* +1.0% (COMPRA) / +2.0% (VENTA)');
+    expect(completedOnlyEs.whatsappText).not.toContain('publicadas');
+    expect(completedOnlyEs.whatsappText).not.toContain('+3.0%');
+
+    // all_listed: always uses all listed offers even when settled trades exist
+    const allListedEn = formatDailySummary({
+      stats: baseStats,
+      prices,
+      currencies: ['USD'],
+      nodesByPubkey: new Map(),
+      summaryConfig: DailySummaryConfigSchema.parse({
+        enabled: true,
+        premiumSource: 'all_listed'
+      }),
+      language: 'EN'
+    });
+    expect(allListedEn.whatsappText).toContain('*Avg Premium (listed):* +5.0% (BUY) / +6.0% (SELL)');
+    expect(allListedEn.whatsappText).not.toContain('(settled)');
+  });
 });

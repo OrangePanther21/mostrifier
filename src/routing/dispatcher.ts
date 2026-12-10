@@ -74,6 +74,7 @@ export class OrderDispatcher {
       const current = this.latestOrders.get(orderKey);
       if (!current || current.generation !== generation || current.order !== null) return;
       this.orderRepo.markOrderStatus(orderKey, 'expired');
+      this.statsRepo.updateOfferStatus(orderKey, 'expired');
       await this.deleteMessagesForOrderNow(orderKey, reason);
     });
   }
@@ -180,8 +181,17 @@ export class OrderDispatcher {
     const { isNew, accepted } = this.orderRepo.upsertOrder(order, protectedNodes);
     if (!accepted) return;
 
-    // Non-pending order -> clean up any sent messages across channels.
+    const btcPrice = this.priceService.getCachedBtcPrice(order.fiatCode);
+    const estSats = this.estimateOrderSats(order, btcPrice);
+
+    // Non-pending order -> record/update status in 24h stats and clean up any sent messages across channels.
     if (order.status !== 'pending') {
+      if (order.status === 'success') {
+        // Ensure completed trades are captured even if Mostrifier came online after the initial pending event.
+        this.statsRepo.recordOffer(order, estSats);
+      } else {
+        this.statsRepo.updateOfferStatus(order.orderKey, order.status);
+      }
       await this.deleteMessagesForOrderNow(order.orderKey, `status=${order.status}`);
       return;
     }
@@ -193,15 +203,14 @@ export class OrderDispatcher {
     ) {
       if (this.isCurrentOrder(order, generation)) {
         this.orderRepo.markOrderStatus(order.orderKey, 'expired');
+        this.statsRepo.updateOfferStatus(order.orderKey, 'expired');
         await this.deleteMessagesForOrderNow(order.orderKey, 'expired');
       }
       return;
     }
 
-    // Estimate sats for 24h volume stats.
-    const btcPrice = this.priceService.getCachedBtcPrice(order.fiatCode);
-    const estSats = this.estimateOrderSats(order, btcPrice);
-    if (isNew) {
+    // Record new or revised pending offer in 24h volume & premium stats.
+    if (isNew || estSats > 0) {
       this.statsRepo.recordOffer(order, estSats);
     }
 

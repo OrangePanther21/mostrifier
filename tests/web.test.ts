@@ -67,7 +67,7 @@ describe('Web Server API Integration', () => {
     expect(health.status).toBe('ok');
     expect(health.version).toMatch(/^\d+\.\d+\.\d+/);
     expect(health.relaysConnected).toBeUndefined();
-    expect(db.getSchemaVersion()).toBe(3);
+    expect(db.getSchemaVersion()).toBe(4);
 
     const nodes = await (await apiFetch('/api/nodes')).json();
     expect(nodes.length).toBeGreaterThanOrEqual(2);
@@ -104,7 +104,11 @@ describe('Web Server API Integration', () => {
     const res = await apiFetch('/api/summary/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ language: 'ES', currencies: ['EUR'] })
+      body: JSON.stringify({
+        language: 'ES',
+        currencies: ['EUR'],
+        dailySummary: { premiumSource: 'completed_only' }
+      })
     });
     expect(res.status).toBe(200);
     const data = await res.json();

@@ -92,11 +92,15 @@ export type DailySummarySections = z.infer<typeof DailySummarySectionsSchema>;
 export const ClosingModeSchema = z.enum(['none', 'fixed', 'random']);
 export type ClosingMode = z.infer<typeof ClosingModeSchema>;
 
+export const PremiumSourceSchema = z.enum(['completed_fallback', 'completed_only', 'all_listed']);
+export type PremiumSource = z.infer<typeof PremiumSourceSchema>;
+
 export const DailySummaryConfigSchema = z.object({
   enabled: z.boolean().default(false),
   time: z.string().regex(/^\d{2}:\d{2}$/, 'Must be HH:MM').default('09:00'),
   timezone: z.string().max(100).default('UTC'),
   maxCurrencies: z.number().int().min(1).max(10).default(3),
+  premiumSource: PremiumSourceSchema.default('completed_fallback'),
   sections: DailySummarySectionsSchema.default({
     btcPrice: true,
     priceMovement: true,
@@ -201,6 +205,7 @@ export const AppConfigSchema = z.object({
     time: '09:00',
     timezone: 'UTC',
     maxCurrencies: 3,
+    premiumSource: 'completed_fallback',
     sections: {
       btcPrice: true,
       priceMovement: true,
@@ -245,6 +250,7 @@ const DailySummaryDraftSchema = z
     time: z.string().regex(/^\d{2}:\d{2}$/, 'Must be HH:MM').optional(),
     timezone: z.string().max(100).optional(),
     maxCurrencies: z.number().int().min(1).max(10).optional(),
+    premiumSource: PremiumSourceSchema.optional(),
     sections: DailySummarySectionsDraftSchema.optional(),
     closingMode: ClosingModeSchema.optional(),
     closingMessage: z.string().max(2000).optional(),

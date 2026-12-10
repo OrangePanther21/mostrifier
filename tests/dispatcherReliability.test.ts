@@ -62,10 +62,11 @@ class ControlledChannel extends EventEmitter implements NotificationChannel {
 }
 
 function makeOrder(overrides: Partial<MostroOrder> = {}): MostroOrder {
-  const nodePubkey = 'a'.repeat(64);
+  const nodePubkey = overrides.nodePubkey || 'a'.repeat(64);
+  const orderId = overrides.orderId || 'order-1';
   return {
-    orderKey: `${nodePubkey}:order-1`,
-    orderId: 'order-1',
+    orderKey: overrides.orderKey || `${nodePubkey}:${orderId}`,
+    orderId,
     eventId: 'a'.repeat(64),
     nodePubkey,
     nodeNpub: 'npub1test',
@@ -126,7 +127,7 @@ function createHarness() {
     ]
   });
   const dispatcher = new OrderDispatcher(configStore, orderRepo, statsRepo, channels, priceService);
-  return { database, configStore, orderRepo, priceService, channel, dispatcher };
+  return { database, configStore, orderRepo, statsRepo, priceService, channel, dispatcher };
 }
 
 afterEach(() => {
@@ -236,5 +237,46 @@ describe('dispatcher ordering and shutdown reliability', () => {
     gate.resolve();
     await handling;
     await expect(dispatcher.drain(100)).resolves.toBe(true);
+  });
+
+  it('updates stats_offers status when an order transitions to success or canceled', async () => {
+    const { statsRepo, priceService, dispatcher } = createHarness();
+    vi.spyOn(priceService, 'getCachedBtcPrice').mockReturnValue(90000);
+
+    const pendingOrder = makeOrder({ orderId: 'settled-1', premium: 1.5, eventCreatedAt: 100 });
+    await dispatcher.handleOrderEvent(pendingOrder);
+
+    const outlierOrder = makeOrder({
+      orderId: 'canceled-1',
+      eventId: 'c'.repeat(64),
+      premium: 25,
+      eventCreatedAt: 100
+    });
+    await dispatcher.handleOrderEvent(outlierOrder);
+
+    // Mark settled-1 as success and canceled-1 as canceled
+    await dispatcher.handleOrderEvent(
+      makeOrder({
+        orderId: 'settled-1',
+        eventId: 'b'.repeat(64),
+        premium: 1.5,
+        status: 'success',
+        eventCreatedAt: 105
+      })
+    );
+    await dispatcher.handleOrderEvent(
+      makeOrder({
+        orderId: 'canceled-1',
+        eventId: 'd'.repeat(64),
+        premium: 25,
+        status: 'canceled',
+        eventCreatedAt: 105
+      })
+    );
+
+    const stats = statsRepo.get24hStats();
+    expect(stats.offersByCurrency.EUR.completedSellCount).toBe(1);
+    expect(stats.offersByCurrency.EUR.completedPremiums?.sell.avg).toBe(1.5);
+    expect(stats.offersByCurrency.EUR.sellCount).toBe(2);
   });
 });

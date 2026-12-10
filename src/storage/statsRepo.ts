@@ -1,14 +1,27 @@
 import { AppDatabase } from './db.js';
-import { MostroOrder } from '../nostr/types.js';
+import { MostroOrder, OrderStatus } from '../nostr/types.js';
+
+export interface PremiumRangeStats {
+  min: number | null;
+  max: number | null;
+  avg: number | null;
+}
+
+export interface PremiumPairStats {
+  buy: PremiumRangeStats;
+  sell: PremiumRangeStats;
+}
 
 export interface CurrencyStats24h {
   buyCount: number;
   sellCount: number;
+  completedBuyCount?: number;
+  completedSellCount?: number;
   totalVolumeSats: number;
-  premiums: {
-    buy: { min: number | null; max: number | null; avg: number | null };
-    sell: { min: number | null; max: number | null; avg: number | null };
-  };
+  /** Median/range premiums across all listed offers */
+  premiums: PremiumPairStats;
+  /** Median/range premiums across completed (`success`) trades only */
+  completedPremiums?: PremiumPairStats;
 }
 
 export interface NodeHealthSummary {
@@ -34,11 +47,19 @@ export class StatsRepository {
 
   recordOffer(order: MostroOrder, estimatedSats: number): void {
     const bucket = getHourBucket();
+    const volume = Math.max(0, Math.round(estimatedSats || 0));
     this.database.db
       .prepare(
-        `INSERT OR IGNORE INTO stats_offers
-          (order_key, hour_bucket, node_pubkey, currency, side, volume_sats, premium)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO stats_offers
+          (order_key, hour_bucket, node_pubkey, currency, side, volume_sats, premium, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(order_key) DO UPDATE SET
+           status = excluded.status,
+           premium = COALESCE(excluded.premium, stats_offers.premium),
+           volume_sats = CASE
+             WHEN excluded.volume_sats > 0 THEN excluded.volume_sats
+             ELSE stats_offers.volume_sats
+           END`
       )
       .run(
         order.orderKey,
@@ -46,9 +67,16 @@ export class StatsRepository {
         order.nodePubkey,
         order.fiatCode,
         order.kind,
-        Math.max(0, Math.round(estimatedSats || 0)),
-        order.premium
+        volume,
+        order.premium,
+        order.status
       );
+  }
+
+  updateOfferStatus(orderKey: string, status: OrderStatus): void {
+    this.database.db
+      .prepare('UPDATE stats_offers SET status = ? WHERE order_key = ?')
+      .run(status, orderKey);
   }
 
   recordNodeCheck(nodePubkey: string, healthy: boolean): void {
@@ -88,7 +116,7 @@ export class StatsRepository {
     const offerRows = (
       this.database.db
         .prepare(
-          `SELECT node_pubkey, currency, side, volume_sats, premium
+          `SELECT node_pubkey, currency, side, volume_sats, premium, status
            FROM stats_offers
            WHERE hour_bucket >= ?`
         )
@@ -98,12 +126,23 @@ export class StatsRepository {
         side: 'buy' | 'sell';
         volume_sats: number;
         premium: number | null;
+        status: OrderStatus;
       }>
     ).filter((row) => !allowedSet || allowedSet.has(row.node_pubkey.toLowerCase()));
 
     const rawByCurrency: Record<
       string,
-      { buyCount: number; sellCount: number; totalVolumeSats: number; buyPrem: number[]; sellPrem: number[] }
+      {
+        buyCount: number;
+        sellCount: number;
+        completedBuyCount: number;
+        completedSellCount: number;
+        totalVolumeSats: number;
+        buyPrem: number[];
+        sellPrem: number[];
+        completedBuyPrem: number[];
+        completedSellPrem: number[];
+      }
     > = {};
     const nodeVolume: Record<string, { byCurrency: Record<string, number>; total: number }> = {};
 
@@ -112,18 +151,33 @@ export class StatsRepository {
         rawByCurrency[row.currency] = {
           buyCount: 0,
           sellCount: 0,
+          completedBuyCount: 0,
+          completedSellCount: 0,
           totalVolumeSats: 0,
           buyPrem: [],
-          sellPrem: []
+          sellPrem: [],
+          completedBuyPrem: [],
+          completedSellPrem: []
         };
       }
       const c = rawByCurrency[row.currency];
-      if (row.side === 'buy') c.buyCount++;
-      else c.sellCount++;
+      const isCompleted = row.status === 'success';
+      if (row.side === 'buy') {
+        c.buyCount++;
+        if (isCompleted) c.completedBuyCount++;
+      } else {
+        c.sellCount++;
+        if (isCompleted) c.completedSellCount++;
+      }
       c.totalVolumeSats += row.volume_sats;
       if (row.premium !== null && Number.isFinite(row.premium)) {
-        if (row.side === 'buy') c.buyPrem.push(row.premium);
-        else c.sellPrem.push(row.premium);
+        if (row.side === 'buy') {
+          c.buyPrem.push(row.premium);
+          if (isCompleted) c.completedBuyPrem.push(row.premium);
+        } else {
+          c.sellPrem.push(row.premium);
+          if (isCompleted) c.completedSellPrem.push(row.premium);
+        }
       }
 
       if (!nodeVolume[row.node_pubkey]) {
@@ -139,10 +193,16 @@ export class StatsRepository {
       offersByCurrency[currency] = {
         buyCount: data.buyCount,
         sellCount: data.sellCount,
+        completedBuyCount: data.completedBuyCount,
+        completedSellCount: data.completedSellCount,
         totalVolumeSats: data.totalVolumeSats,
         premiums: {
           buy: computeRangeStats(data.buyPrem),
           sell: computeRangeStats(data.sellPrem)
+        },
+        completedPremiums: {
+          buy: computeRangeStats(data.completedBuyPrem),
+          sell: computeRangeStats(data.completedSellPrem)
         }
       };
     }
@@ -203,11 +263,15 @@ export class StatsRepository {
   }
 }
 
-function computeRangeStats(values: number[]): { min: number | null; max: number | null; avg: number | null } {
+function computeRangeStats(values: number[]): PremiumRangeStats {
   if (values.length === 0) return { min: null, max: null, avg: null };
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  const median =
+    sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
   return {
-    min: Math.min(...values),
-    max: Math.max(...values),
-    avg: values.reduce((a, b) => a + b, 0) / values.length
+    min: sorted[0],
+    max: sorted[sorted.length - 1],
+    avg: median
   };
 }
