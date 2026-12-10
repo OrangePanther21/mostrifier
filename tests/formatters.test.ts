@@ -132,8 +132,8 @@ describe('Formatters (Order & Daily Summary)', () => {
             sellCount: 6,
             totalVolumeSats: 2_500_000,
             premiums: {
-              buy: { min: -1, max: 2, avg: 0.5 },
-              sell: { min: 1, max: 4, avg: 2.2 }
+              buy: { min: -1, max: 2, median: 0.5 },
+              sell: { min: 1, max: 4, median: 2.2 }
             }
           }
         },
@@ -172,11 +172,11 @@ describe('Formatters (Order & Daily Summary)', () => {
     const summary = formatDailySummary({
       stats: {
         offersByCurrency: {
-          USD: { buyCount: 2, sellCount: 2, totalVolumeSats: 5_000_000, premiums: { buy: { min: 0, max: 1, avg: 0.5 }, sell: { min: 1, max: 2, avg: 1.5 } } },
-          EUR: { buyCount: 1, sellCount: 2, totalVolumeSats: 3_000_000, premiums: { buy: { min: 0, max: 0, avg: 0 }, sell: { min: 1, max: 1, avg: 1 } } },
-          CZK: { buyCount: 1, sellCount: 1, totalVolumeSats: 2_000_000, premiums: { buy: { min: 0, max: 0, avg: 0 }, sell: { min: 1, max: 1, avg: 1 } } },
-          ARS: { buyCount: 1, sellCount: 0, totalVolumeSats: 500_000, premiums: { buy: { min: 2, max: 2, avg: 2 }, sell: { min: null, max: null, avg: null } } },
-          VES: { buyCount: 0, sellCount: 2, totalVolumeSats: 200_000, premiums: { buy: { min: null, max: null, avg: null }, sell: { min: 3, max: 3, avg: 3 } } }
+          USD: { buyCount: 2, sellCount: 2, totalVolumeSats: 5_000_000, premiums: { buy: { min: 0, max: 1, median: 0.5 }, sell: { min: 1, max: 2, median: 1.5 } } },
+          EUR: { buyCount: 1, sellCount: 2, totalVolumeSats: 3_000_000, premiums: { buy: { min: 0, max: 0, median: 0 }, sell: { min: 1, max: 1, median: 1 } } },
+          CZK: { buyCount: 1, sellCount: 1, totalVolumeSats: 2_000_000, premiums: { buy: { min: 0, max: 0, median: 0 }, sell: { min: 1, max: 1, median: 1 } } },
+          ARS: { buyCount: 1, sellCount: 0, totalVolumeSats: 500_000, premiums: { buy: { min: 2, max: 2, median: 2 }, sell: { min: null, max: null, median: null } } },
+          VES: { buyCount: 0, sellCount: 2, totalVolumeSats: 200_000, premiums: { buy: { min: null, max: null, median: null }, sell: { min: 3, max: 3, median: 3 } } }
         },
         nodesSorted: []
       },
@@ -212,12 +212,12 @@ describe('Formatters (Order & Daily Summary)', () => {
           completedSellCount: 1,
           totalVolumeSats: 1_000_000,
           premiums: {
-            buy: { min: 0, max: 20, avg: 5.0 },
-            sell: { min: 1, max: 30, avg: 6.0 }
+            buy: { min: 0, max: 20, median: 5.0 },
+            sell: { min: 1, max: 30, median: 6.0 }
           },
           completedPremiums: {
-            buy: { min: 1, max: 1, avg: 1.0 },
-            sell: { min: 2, max: 2, avg: 2.0 }
+            buy: { min: 1, max: 1, median: 1.0 },
+            sell: { min: 2, max: 2, median: 2.0 }
           }
         },
         CZK: {
@@ -227,12 +227,12 @@ describe('Formatters (Order & Daily Summary)', () => {
           completedSellCount: 0,
           totalVolumeSats: 500_000,
           premiums: {
-            buy: { min: -1, max: 1, avg: 0.0 },
-            sell: { min: 3, max: 3, avg: 3.0 }
+            buy: { min: -1, max: 1, median: 0.0 },
+            sell: { min: 3, max: 3, median: 3.0 }
           },
           completedPremiums: {
-            buy: { min: null, max: null, avg: null },
-            sell: { min: null, max: null, avg: null }
+            buy: { min: null, max: null, median: null },
+            sell: { min: null, max: null, median: null }
           }
         }
       },
@@ -255,8 +255,8 @@ describe('Formatters (Order & Daily Summary)', () => {
       }),
       language: 'EN'
     });
-    expect(fallbackEn.whatsappText).toContain('*Avg Premium (settled):* +1.0% (BUY) / +2.0% (SELL)');
-    expect(fallbackEn.whatsappText).toContain('*Avg Premium (listed):* +0.0% (BUY) / +3.0% (SELL)');
+    expect(fallbackEn.whatsappText).toContain('*Median Premium (settled):* +1.0% (BUY) / +2.0% (SELL)');
+    expect(fallbackEn.whatsappText).toContain('*Median Premium (listed):* +0.0% (BUY) / +3.0% (SELL)');
 
     // completed_only: shows settled for USD and omits premium line for CZK
     const completedOnlyEs = formatDailySummary({
@@ -270,7 +270,7 @@ describe('Formatters (Order & Daily Summary)', () => {
       }),
       language: 'ES'
     });
-    expect(completedOnlyEs.whatsappText).toContain('*Prima Promedio (completadas):* +1.0% (COMPRA) / +2.0% (VENTA)');
+    expect(completedOnlyEs.whatsappText).toContain('*Prima Mediana (completadas):* +1.0% (COMPRA) / +2.0% (VENTA)');
     expect(completedOnlyEs.whatsappText).not.toContain('publicadas');
     expect(completedOnlyEs.whatsappText).not.toContain('+3.0%');
 
@@ -286,7 +286,7 @@ describe('Formatters (Order & Daily Summary)', () => {
       }),
       language: 'EN'
     });
-    expect(allListedEn.whatsappText).toContain('*Avg Premium (listed):* +5.0% (BUY) / +6.0% (SELL)');
+    expect(allListedEn.whatsappText).toContain('*Median Premium (listed):* +5.0% (BUY) / +6.0% (SELL)');
     expect(allListedEn.whatsappText).not.toContain('(settled)');
   });
 });

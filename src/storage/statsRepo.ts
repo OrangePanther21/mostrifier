@@ -4,7 +4,8 @@ import { MostroOrder, OrderStatus } from '../nostr/types.js';
 export interface PremiumRangeStats {
   min: number | null;
   max: number | null;
-  avg: number | null;
+  /** Median premium (robust against outlier offers) */
+  median: number | null;
 }
 
 export interface PremiumPairStats {
@@ -18,9 +19,9 @@ export interface CurrencyStats24h {
   completedBuyCount?: number;
   completedSellCount?: number;
   totalVolumeSats: number;
-  /** Median/range premiums across all listed offers */
+  /** Median/range premiums across all listed offers in the last 24h */
   premiums: PremiumPairStats;
-  /** Median/range premiums across completed (`success`) trades only */
+  /** Median/range premiums across trades that completed (`success`) in the last 24h */
   completedPremiums?: PremiumPairStats;
 }
 
@@ -45,8 +46,19 @@ function getHourBucket(tsMs = Date.now()): number {
 export class StatsRepository {
   constructor(private readonly database: AppDatabase) {}
 
+  /**
+   * Records (or updates) an order in the rolling 24h statistics.
+   *
+   * The hour bucket comes from the signed Nostr event time (clamped to now), not
+   * from when this process happened to see the event, so events replayed after a
+   * restart or by reconciliation land in the hour they really belong to. A
+   * `success` event moves the order into the hour it settled, so 24h "completed
+   * trades" means trades that completed in the last 24h.
+   */
   recordOffer(order: MostroOrder, estimatedSats: number): void {
-    const bucket = getHourBucket();
+    const now = Date.now();
+    const eventMs = order.eventCreatedAt * 1000;
+    const bucket = getHourBucket(Number.isFinite(eventMs) && eventMs > 0 ? Math.min(now, eventMs) : now);
     const volume = Math.max(0, Math.round(estimatedSats || 0));
     this.database.db
       .prepare(
@@ -55,6 +67,10 @@ export class StatsRepository {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(order_key) DO UPDATE SET
            status = excluded.status,
+           hour_bucket = CASE
+             WHEN excluded.status = 'success' THEN excluded.hour_bucket
+             ELSE stats_offers.hour_bucket
+           END,
            premium = COALESCE(excluded.premium, stats_offers.premium),
            volume_sats = CASE
              WHEN excluded.volume_sats > 0 THEN excluded.volume_sats
@@ -264,7 +280,7 @@ export class StatsRepository {
 }
 
 function computeRangeStats(values: number[]): PremiumRangeStats {
-  if (values.length === 0) return { min: null, max: null, avg: null };
+  if (values.length === 0) return { min: null, max: null, median: null };
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   const median =
@@ -272,6 +288,6 @@ function computeRangeStats(values: number[]): PremiumRangeStats {
   return {
     min: sorted[0],
     max: sorted[sorted.length - 1],
-    avg: median
+    median
   };
 }

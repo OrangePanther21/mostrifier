@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import { ChannelType, RouteRule } from '../../config/schema.js';
-import { logger } from '../../utils/logger.js';
+import { logger, redactSecrets } from '../../utils/logger.js';
 import {
   ChannelConnectionState,
   ChannelMessagePayload,
@@ -24,6 +24,7 @@ export interface SignalGroupInfo {
   internalId?: string;
   name: string;
   membersCount: number;
+  blocked?: boolean;
 }
 
 export interface SignalChannelOptions {
@@ -38,6 +39,7 @@ interface SignalApiGroupRaw {
   internal_id?: string;
   name?: string;
   members?: unknown[];
+  blocked?: boolean;
 }
 
 export function normalizeSignalApiUrl(rawUrl: string): string {
@@ -46,6 +48,9 @@ export function normalizeSignalApiUrl(rawUrl: string): string {
   const parsed = new URL(trimmed);
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Signal API URL must use http:// or https://');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('Signal API URL must not contain credentials');
   }
   parsed.search = '';
   parsed.hash = '';
@@ -155,6 +160,7 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
   private enabled = false;
   private apiUrl = '';
   private configuredPhone = '';
+  private configuredPhoneRaw = '';
   private activeAccount = '';
   private state: ChannelConnectionState = 'disabled';
   private detail?: string;
@@ -189,11 +195,13 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
     const changed =
       this.enabled !== enabled ||
       this.apiUrl !== normalizedUrl ||
-      this.configuredPhone !== normalizedPhone;
+      this.configuredPhone !== normalizedPhone ||
+      this.configuredPhoneRaw !== phoneNumber.trim();
 
     this.enabled = enabled;
     this.apiUrl = normalizedUrl;
     this.configuredPhone = normalizedPhone;
+    this.configuredPhoneRaw = phoneNumber.trim();
     return { changed };
   }
 
@@ -315,7 +323,15 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
       return;
     }
 
-    this.setState('connecting', `Connecting to Signal API (${this.apiUrl})...`);
+    if (this.configuredPhoneRaw && !this.configuredPhone) {
+      // Never silently fall back to a different linked account.
+      this.activeAccount = '';
+      this.accountInfo = undefined;
+      this.setState('error', 'The configured Signal phone number is invalid. Use international format, e.g. +420123456789.');
+      return;
+    }
+
+    this.setState('connecting', 'Connecting to Signal API...');
 
     try {
       const accounts = await this.fetchAccounts();
@@ -356,7 +372,7 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
       if (this.generation !== generation) return;
       this.activeAccount = '';
       this.accountInfo = undefined;
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       this.setState('error', `Unable to reach Signal API: ${msg}`);
       log.error('Signal API connection check failed', { error: msg });
     }
@@ -394,6 +410,9 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
     }
     if (!this.apiUrl) {
       throw new Error('Signal API URL is not configured');
+    }
+    if (this.state === 'connected') {
+      throw new Error('A Signal account is already linked. Unlink it before generating a new QR code.');
     }
 
     const generation = this.generation;
@@ -490,7 +509,8 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
               id,
               internalId: typeof g.internal_id === 'string' ? g.internal_id : undefined,
               name: typeof g.name === 'string' && g.name.trim() ? g.name.trim() : id,
-              membersCount: Array.isArray(g.members) ? g.members.length : 0
+              membersCount: Array.isArray(g.members) ? g.members.length : 0,
+              blocked: g.blocked === true
             };
           })
           .filter((g): g is SignalGroupInfo => g !== null)
@@ -526,13 +546,21 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
     }
 
     if (target.groupName?.trim()) {
-      const groups = await this.listGroups(true);
       const needle = target.groupName.trim().toLowerCase();
-      const match = groups.find((g) => g.name.toLowerCase() === needle);
-      if (!match) {
+      const findMatches = (groups: SignalGroupInfo[]) =>
+        groups.filter((g) => !g.blocked && g.name.toLowerCase() === needle);
+      // Use the short-lived cache first; only hit the API again on a miss.
+      let matches = findMatches(await this.listGroups(false));
+      if (matches.length === 0) matches = findMatches(await this.listGroups(true));
+      if (matches.length === 0) {
         throw new Error(`Signal group "${target.groupName}" not found`);
       }
-      return match.id;
+      if (matches.length > 1) {
+        throw new Error(
+          `Signal group name "${target.groupName}" is ambiguous (${matches.length} groups). Select the group from the list instead.`
+        );
+      }
+      return matches[0].id;
     }
 
     throw new Error(`Route "${route.name}" has no Signal group ID or group name configured`);
@@ -565,30 +593,56 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
       throw new Error(`Signal send failed (HTTP ${res.status})${body ? `: ${body}` : ''}`);
     }
 
-    let rawData:
-      | { timestamp?: string | number }
-      | Array<{ timestamp?: string | number }>
-      | null = null;
+    type SendEntry = {
+      timestamp?: string | number;
+      errors?: { recipients?: Array<{ reason?: string }> };
+    };
+    let rawData: SendEntry | SendEntry[] | null = null;
     try {
-      rawData = JSON.parse(res.body.toString('utf8')) as
-        | { timestamp?: string | number }
-        | Array<{ timestamp?: string | number }>;
+      rawData = JSON.parse(res.body.toString('utf8')) as SendEntry | SendEntry[];
     } catch {
       rawData = null;
     }
     // signal-cli-rest-api >= 0.102 returns an array of SendMessageResponse from /v2/send,
     // while older versions returned a single object.
     const entry = Array.isArray(rawData) ? rawData[0] : rawData;
+
+    // The API answers HTTP 201 even when delivery to a recipient failed; the failure
+    // is only reported in `errors.recipients`. Treating that as success would record a
+    // receipt for a message nobody received.
+    const failures = entry?.errors?.recipients ?? [];
+    if (failures.length > 0) {
+      const reasons = Array.from(
+        new Set(failures.map((f) => (typeof f.reason === 'string' && f.reason ? f.reason : 'UNKNOWN')))
+      ).join(', ');
+      const isGroup = route.signalTarget?.kind === 'group';
+      // For a group the sidecar reports one entry per member that could not be
+      // reached. Fail the send only when every other member failed; a partial
+      // failure still reached the group, so keep the receipt (and log it).
+      const memberCount = this.groupCache.items.find((g) => g.id === recipient)?.membersCount ?? 0;
+      const allFailed = !isGroup || (memberCount > 0 && failures.length >= Math.max(1, memberCount - 1));
+      if (allFailed) {
+        throw new Error(`Signal delivery failed (${reasons})`);
+      }
+      log.warn('Signal message was not delivered to some group members', {
+        failed: failures.length,
+        reasons
+      });
+    }
+
     const rawTs = entry?.timestamp;
     const parsedTs = rawTs !== undefined && rawTs !== null ? String(rawTs).trim() : '';
-    const timestamp = /^\d+$/.test(parsedTs) ? parsedTs : String(Date.now());
+    let messageRef = parsedTs;
     if (!/^\d+$/.test(parsedTs)) {
-      log.warn('Signal /v2/send response did not contain a valid message timestamp; remote delete may fail');
+      // Do not fabricate a timestamp: remote-delete accepts any value and reports
+      // success without deleting anything. Mark the receipt as not deletable instead.
+      messageRef = 'unknown';
+      log.warn('Signal /v2/send response did not contain a valid message timestamp; remote delete is unavailable for this message');
     }
 
     return {
       targetKey: recipient,
-      messageRef: timestamp
+      messageRef
     };
   }
 
@@ -613,8 +667,10 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
       }
 
       const body = normalizeTextModeError(res.body.toString('utf8'));
-      // Treat expired/non-existent delete window errors as terminal so they don't loop forever
-      if (res.status === 404 || /not found|too old|expired/i.test(body)) {
+      // Only a deliberate "too old / expired" answer is terminal. A bare 404 or a
+      // generic "not found" usually means a wrong URL or a missing endpoint, and a
+      // silently dropped receipt would leave the message in Signal forever.
+      if (res.status === 400 && /too old|expired|deletion window/i.test(body)) {
         log.info(`Signal message ${timestamp} can no longer be remote-deleted`);
         return true;
       }

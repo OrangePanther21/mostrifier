@@ -178,7 +178,7 @@ export class OrderDispatcher {
     if (!this.isLatestOrder(order, generation) || !this.isOrderAuthorAllowed(order)) return;
     const initialCfg = this.configStore.get();
     const protectedNodes = initialCfg.nodeMonitorMode === 'selected' ? initialCfg.selectedNodes : [];
-    const { isNew, accepted } = this.orderRepo.upsertOrder(order, protectedNodes);
+    const { accepted } = this.orderRepo.upsertOrder(order, protectedNodes);
     if (!accepted) return;
 
     const btcPrice = this.priceService.getCachedBtcPrice(order.fiatCode);
@@ -209,10 +209,8 @@ export class OrderDispatcher {
       return;
     }
 
-    // Record new or revised pending offer in 24h volume & premium stats.
-    if (isNew || estSats > 0) {
-      this.statsRepo.recordOffer(order, estSats);
-    }
+    // Record (idempotently) the accepted pending offer in 24h volume & premium stats.
+    this.statsRepo.recordOffer(order, estSats);
 
     const cfg = this.configStore.get();
     if (!cfg.botEnabled || matchRoutesForOrder(order, cfg).length === 0) return;

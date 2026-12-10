@@ -70,7 +70,16 @@ export class ConfigStore extends EventEmitter {
 
     const telegramToken = process.env.TELEGRAM_BOT_TOKEN || '';
     const whatsappEnabled = process.env.WHATSAPP_ENABLED !== 'false';
-    const signalApiUrl = (process.env.SIGNAL_API_URL || 'http://signal-api:8080').trim();
+    let signalApiUrl = (process.env.SIGNAL_API_URL || 'http://signal-api:8080').trim();
+    try {
+      const parsedSignalUrl = new URL(signalApiUrl);
+      if (!['http:', 'https:'].includes(parsedSignalUrl.protocol) || !parsedSignalUrl.hostname) {
+        throw new Error('unsupported');
+      }
+    } catch {
+      log.warn('Ignoring invalid SIGNAL_API_URL (expected http:// or https://); using the default');
+      signalApiUrl = 'http://signal-api:8080';
+    }
     const signalPhoneNumber = (process.env.SIGNAL_PHONE_NUMBER || '').trim();
     const signalEnabled =
       process.env.SIGNAL_ENABLED === 'true' ||

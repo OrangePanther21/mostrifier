@@ -7,7 +7,7 @@ import { matchFilters, type Event as NostrEvent, type Filter } from 'nostr-tools
 import { isGlobalIpAddress, isValidNostrEvent } from './parser.js';
 import { RelayStatus } from './types.js';
 import { logger } from '../utils/logger.js';
-import { TorProxyManager } from '../utils/tor.js';
+import { isOnionHostname, TorProxyManager } from '../utils/tor.js';
 
 const log = logger.child('nostr-pool');
 
@@ -121,6 +121,17 @@ export class NostrRelayPool extends EventEmitter {
     }
   }
 
+  /** Removes every relay whose hostname is a Tor `.onion` address. */
+  removeOnionRelays(): void {
+    for (const url of Array.from(this.relays.keys())) {
+      try {
+        if (isOnionHostname(new URL(url).hostname)) this.removeRelay(url);
+      } catch {
+        this.removeRelay(url);
+      }
+    }
+  }
+
   setRelays(
     urls: string[],
     source: 'bootstrap' | 'nip65' = 'bootstrap',
@@ -137,6 +148,9 @@ export class NostrRelayPool extends EventEmitter {
 
     for (const url of desired) {
       const existing = this.relays.get(url);
+      // A node's NIP-65 list must never downgrade or take over a relay the operator
+      // configured explicitly as a bootstrap relay.
+      if (existing && source === 'nip65' && existing.source === 'bootstrap') continue;
       if (existing && existing.allowLocal !== allowLocal) {
         this.removeRelay(url);
         this.addRelay(url, source, allowLocal);
@@ -217,6 +231,10 @@ export class NostrRelayPool extends EventEmitter {
     if (conn.destroyed) return;
     try {
       const useTor = Boolean(this.torProxy?.isActiveFor('nostr'));
+      // Fail closed: an .onion name must never reach the clearnet DNS resolver.
+      if (!useTor && isOnionHostname(new URL(conn.url).hostname)) {
+        throw new Error('.onion relays require the outbound Tor proxy for Nostr to be enabled');
+      }
       const agent: http.Agent | undefined = useTor ? this.torProxy!.getAgentFor('nostr') : undefined;
       const ws = new WebSocket(conn.url, {
         handshakeTimeout: useTor ? 25000 : 10000,

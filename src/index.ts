@@ -82,9 +82,6 @@ async function main() {
     priceService.setTrustedNostrNodes(trusted);
     const torChanges = torProxy.configure(next.tor);
     void (async () => {
-      await channels.syncWithConfig(next);
-      summaryScheduler.start();
-
       const relaysOrNodesChanged =
         torChanges.nostrChanged ||
         JSON.stringify(next.relays) !== JSON.stringify(prev.relays) ||
@@ -93,9 +90,21 @@ async function main() {
         JSON.stringify(next.selectedNodes) !== JSON.stringify(prev.selectedNodes) ||
         next.reconcileIntervalMinutes !== prev.reconcileIntervalMinutes;
 
-      if (relaysOrNodesChanged && monitor instanceof MostroNostrMonitor) {
-        await monitor.applyConfigUpdate(torChanges.nostrChanged);
+      // Relay sockets and channel clients are independent: apply them concurrently so a
+      // slow channel start (e.g. Telegram through Tor) can never delay tearing down
+      // direct relay connections after Tor is switched on.
+      const results = await Promise.allSettled([
+        channels.syncWithConfig(next),
+        relaysOrNodesChanged && monitor instanceof MostroNostrMonitor
+          ? monitor.applyConfigUpdate(torChanges.nostrChanged)
+          : Promise.resolve()
+      ]);
+      for (const result of results) {
+        if (result.status === 'rejected') {
+          log.error('Failed to apply part of a configuration change', { error: String(result.reason) });
+        }
       }
+      summaryScheduler.start();
 
       if (next.botEnabled && !prev.botEnabled) {
         await monitor.reconcileNow();
@@ -120,6 +129,7 @@ async function main() {
 
   // Start channels, Nostr monitor, retry loop, and daily summary scheduler
   await channels.syncWithConfig(configStore.get());
+  channels.startRecoveryLoop();
   await monitor.start();
   dispatcher.startRetryLoop();
   summaryScheduler.start();

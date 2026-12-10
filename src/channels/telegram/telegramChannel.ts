@@ -1,7 +1,7 @@
 import { EventEmitter } from 'events';
 import { Bot, InlineKeyboard } from 'grammy';
 import { ChannelType, RouteRule } from '../../config/schema.js';
-import { logger } from '../../utils/logger.js';
+import { logger, redactSecrets } from '../../utils/logger.js';
 import { TorProxyManager } from '../../utils/tor.js';
 import {
   ChannelConnectionState,
@@ -25,6 +25,7 @@ export class TelegramChannel extends EventEmitter implements NotificationChannel
   private accountInfo?: ChannelStatus['accountInfo'];
   private torProxy?: TorProxyManager;
   private activeProxyKey = '';
+  private generation = 0;
 
   constructor(torProxy?: TorProxyManager) {
     super();
@@ -68,6 +69,10 @@ export class TelegramChannel extends EventEmitter implements NotificationChannel
   }
 
   async start(): Promise<void> {
+    // A newer start()/stop() invalidates any in-flight start so a slow, stale
+    // attempt (e.g. created before Tor was enabled) can never overwrite the
+    // current bot or state.
+    const generation = ++this.generation;
     if (!this.enabled) {
       this.setState('disabled', 'Channel disabled');
       return;
@@ -96,6 +101,7 @@ export class TelegramChannel extends EventEmitter implements NotificationChannel
           : undefined
       );
       const me = await bot.api.getMe();
+      if (this.generation !== generation) return;
       this.bot = bot;
       this.accountInfo = {
         id: String(me.id),
@@ -110,15 +116,17 @@ export class TelegramChannel extends EventEmitter implements NotificationChannel
         `Telegram bot connected as ${this.accountInfo.username || me.first_name}${torAgent ? ' via Tor' : ''}`
       );
     } catch (err) {
+      if (this.generation !== generation) return;
       this.bot = null;
       this.accountInfo = undefined;
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
       this.setState('error', `Authentication failed: ${msg}`);
       log.error('Telegram bot verification failed', { error: msg });
     }
   }
 
   async stop(): Promise<void> {
+    this.generation++;
     this.bot = null;
     this.accountInfo = undefined;
     this.setState('disabled', 'Channel disabled');

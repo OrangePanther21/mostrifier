@@ -127,12 +127,15 @@ export class MostroNostrMonitor extends EventEmitter implements OrderMonitor {
       .map((u) => sanitizeRelayUrl(u, cfg.allowLocalRelays, allowOnion))
       .filter((u): u is string => Boolean(u));
 
-    if (forceReconnectRelays) {
-      this.pool.reconnectAll();
-    }
+    // Drop relays that are no longer allowed (e.g. .onion after Tor is turned off)
+    // BEFORE reconnecting, so nothing is ever dialed through the wrong path.
     this.pool.setRelays(bootstrapRelays, 'bootstrap', cfg.allowLocalRelays);
+    if (!allowOnion) this.pool.removeOnionRelays();
     if (cfg.nodeMonitorMode === 'selected' && cfg.selectedNodes.length === 0) {
       this.pool.setRelays([], 'nip65', false);
+    }
+    if (forceReconnectRelays) {
+      this.pool.reconnectAll();
     }
 
     // If no bootstrap relay is connected yet (e.g. relay list or Tor proxy just changed), wait briefly for handshakes

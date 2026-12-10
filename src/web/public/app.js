@@ -476,7 +476,17 @@ function renderConfig() {
   const ds = cfg.dailySummary;
   $('ds-enabled').checked = Boolean(ds.enabled);
   $('ds-time').value = ds.time || '09:00';
-  $('ds-timezone').value = ds.timezone || 'UTC';
+  // A saved timezone outside the curated list must stay selectable; otherwise the
+  // <select> falls back to its first option and the next save silently rewrites it.
+  const tzSelect = $('ds-timezone');
+  const savedTz = ds.timezone || 'UTC';
+  if (!Array.from(tzSelect.options).some((o) => o.value === savedTz)) {
+    const opt = document.createElement('option');
+    opt.value = savedTz;
+    opt.textContent = savedTz;
+    tzSelect.appendChild(opt);
+  }
+  tzSelect.value = savedTz;
   $('ds-max-currencies').value = ds.maxCurrencies || 3;
   $('ds-sec-price').checked = Boolean(ds.sections.btcPrice);
   $('ds-sec-move').checked = Boolean(ds.sections.priceMovement);

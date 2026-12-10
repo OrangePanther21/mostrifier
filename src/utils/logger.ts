@@ -14,7 +14,12 @@ const REDACTED = '[REDACTED]';
 const SENSITIVE_KEY =
   /(?:token|secret|password|nsec|private[_-]?key|authorization|target[_-]?key|chat[_-]?id|phone(?:number)?|jid)/i;
 
-function redactSecrets(text: string): string {
+/**
+ * Strips secrets from free text: URL credentials/query strings, Telegram bot
+ * tokens (including inside `/bot<token>/method` API paths), and nsec keys.
+ * Exported so channel status text (served over /api/status and SSE) can reuse it.
+ */
+export function redactSecrets(text: string): string {
   return text
     .replace(/\b(?:wss?|https?|socks5h?):\/\/[^\s<>"']+/gi, (raw) => {
       try {
@@ -25,9 +30,12 @@ function redactSecrets(text: string): string {
         url.hash = '';
         return url.toString();
       } catch {
-        return raw;
+        // Unparseable URL: still never emit its userinfo.
+        return raw.replace(/\/\/[^/@\s]*@/, '//[REDACTED]@');
       }
     })
+    // Bot API paths: /bot123456:ABC-def... (no word boundary between "bot" and digits)
+    .replace(/bot\d{3,}:[A-Za-z0-9_-]{3,}/gi, 'bot[REDACTED]')
     .replace(/\b\d{3,}:[A-Za-z0-9_-]{3,}/g, REDACTED)
     .replace(/\bnsec1[a-z0-9]{8,}\b/gi, REDACTED);
 }

@@ -321,12 +321,16 @@ export class WebServer {
               ? req.body.token
               : '';
 
-        if (!candidate || !(await this.security.verifyPassword(candidate))) {
-          if (!this.security.recordAuthFailure(req, res)) {
-            res.status(401).json({ error: 'Incorrect password' });
-          }
+        // Reserve the attempt before the async scrypt check (parallel-guess safe);
+        // it is refunded below if the password turns out to be correct.
+        if (!this.security.reserveAuthAttempt(req, res)) {
           return;
         }
+        if (!candidate || !(await this.security.verifyPassword(candidate))) {
+          res.status(401).json({ error: 'Incorrect password' });
+          return;
+        }
+        this.security.releaseAuthAttempt(req);
 
         this.security.issueSessionCookie(req, res);
         res.json({

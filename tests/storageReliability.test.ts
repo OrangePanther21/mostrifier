@@ -298,11 +298,12 @@ describe('storage event ordering and retention', () => {
   it('tracks offer status transitions and computes outlier-resistant median premiums for listed vs completed trades', () => {
     const database = createDatabase();
     const stats = new StatsRepository(database);
+    const nowSec = Math.floor(Date.now() / 1000);
 
-    const o1 = makeOrder({ orderId: 'o1', kind: 'sell', fiatCode: 'CZK', premium: 1, status: 'pending' });
-    const o2 = makeOrder({ orderId: 'o2', kind: 'sell', fiatCode: 'CZK', premium: 2, status: 'pending' });
-    const o3 = makeOrder({ orderId: 'o3', kind: 'sell', fiatCode: 'CZK', premium: 50, status: 'pending' }); // outlier canceled offer
-    const o4 = makeOrder({ orderId: 'o4', kind: 'buy', fiatCode: 'CZK', premium: -1, status: 'pending' });
+    const o1 = makeOrder({ orderId: 'o1', kind: 'sell', fiatCode: 'CZK', premium: 1, status: 'pending', eventCreatedAt: nowSec });
+    const o2 = makeOrder({ orderId: 'o2', kind: 'sell', fiatCode: 'CZK', premium: 2, status: 'pending', eventCreatedAt: nowSec });
+    const o3 = makeOrder({ orderId: 'o3', kind: 'sell', fiatCode: 'CZK', premium: 50, status: 'pending', eventCreatedAt: nowSec }); // outlier canceled offer
+    const o4 = makeOrder({ orderId: 'o4', kind: 'buy', fiatCode: 'CZK', premium: -1, status: 'pending', eventCreatedAt: nowSec });
 
     stats.recordOffer(o1, 100_000);
     stats.recordOffer(o2, 200_000);
@@ -315,7 +316,7 @@ describe('storage event ordering and retention', () => {
     stats.updateOfferStatus(o4.orderKey, 'expired');
 
     // Also test a completed trade that arrived directly as 'success'
-    const o5 = makeOrder({ orderId: 'o5', kind: 'sell', fiatCode: 'CZK', premium: 3, status: 'success' });
+    const o5 = makeOrder({ orderId: 'o5', kind: 'sell', fiatCode: 'CZK', premium: 3, status: 'success', eventCreatedAt: nowSec });
     stats.recordOffer(o5, 250_000);
 
     const summary = stats.get24hStats();
@@ -327,12 +328,12 @@ describe('storage event ordering and retention', () => {
     expect(czk.completedBuyCount).toBe(0);
 
     // All listed sell premiums: [1, 2, 3, 50] -> median is (2 + 3) / 2 = 2.5 (not skewed by 50)
-    expect(czk.premiums.sell.avg).toBe(2.5);
+    expect(czk.premiums.sell.median).toBe(2.5);
     expect(czk.premiums.sell.min).toBe(1);
     expect(czk.premiums.sell.max).toBe(50);
 
     // Completed sell premiums: [1, 3] -> median is 2
-    expect(czk.completedPremiums?.sell.avg).toBe(2);
-    expect(czk.completedPremiums?.buy.avg).toBeNull();
+    expect(czk.completedPremiums?.sell.median).toBe(2);
+    expect(czk.completedPremiums?.buy.median).toBeNull();
   });
 });

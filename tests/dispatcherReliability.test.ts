@@ -241,16 +241,17 @@ describe('dispatcher ordering and shutdown reliability', () => {
 
   it('updates stats_offers status when an order transitions to success or canceled', async () => {
     const { statsRepo, priceService, dispatcher } = createHarness();
+    const base = Math.floor(Date.now() / 1000) - 60;
     vi.spyOn(priceService, 'getCachedBtcPrice').mockReturnValue(90000);
 
-    const pendingOrder = makeOrder({ orderId: 'settled-1', premium: 1.5, eventCreatedAt: 100 });
+    const pendingOrder = makeOrder({ orderId: 'settled-1', premium: 1.5, eventCreatedAt: base });
     await dispatcher.handleOrderEvent(pendingOrder);
 
     const outlierOrder = makeOrder({
       orderId: 'canceled-1',
       eventId: 'c'.repeat(64),
       premium: 25,
-      eventCreatedAt: 100
+      eventCreatedAt: base
     });
     await dispatcher.handleOrderEvent(outlierOrder);
 
@@ -261,7 +262,7 @@ describe('dispatcher ordering and shutdown reliability', () => {
         eventId: 'b'.repeat(64),
         premium: 1.5,
         status: 'success',
-        eventCreatedAt: 105
+        eventCreatedAt: base + 5
       })
     );
     await dispatcher.handleOrderEvent(
@@ -270,13 +271,13 @@ describe('dispatcher ordering and shutdown reliability', () => {
         eventId: 'd'.repeat(64),
         premium: 25,
         status: 'canceled',
-        eventCreatedAt: 105
+        eventCreatedAt: base + 5
       })
     );
 
     const stats = statsRepo.get24hStats();
     expect(stats.offersByCurrency.EUR.completedSellCount).toBe(1);
-    expect(stats.offersByCurrency.EUR.completedPremiums?.sell.avg).toBe(1.5);
+    expect(stats.offersByCurrency.EUR.completedPremiums?.sell.median).toBe(1.5);
     expect(stats.offersByCurrency.EUR.sellCount).toBe(2);
   });
 });

@@ -33,6 +33,10 @@ interface RateLimitBucket {
 interface FailureLimiter {
   isBlocked: (req: Request) => { blocked: boolean; retryAfterSec?: number };
   recordFailure: (req: Request, res: Response) => boolean;
+  /** Atomically takes one attempt from the budget before slow verification starts. */
+  reserve: (req: Request, res: Response) => boolean;
+  /** Gives back a previously reserved attempt after a successful verification. */
+  release: (req: Request) => void;
 }
 
 export function resolveAuthToken(explicitToken?: string): string {
@@ -157,6 +161,35 @@ export function createFailureLimiter(options: RateLimitOptions): FailureLimiter 
   };
 
   return {
+    reserve: (req, res) => {
+      const now = Date.now();
+      const { key, bucket: existing } = getActiveBucket(req, now);
+      let bucket = existing;
+      if (!bucket) {
+        if (buckets.size >= 10_000) {
+          for (const [storedKey, storedBucket] of buckets) {
+            if (storedBucket.resetAt <= now) buckets.delete(storedKey);
+          }
+          if (buckets.size >= 10_000) {
+            res.status(429).json({ error: 'Rate-limit capacity reached; try again later' });
+            return false;
+          }
+        }
+        bucket = { count: 0, resetAt: now + options.windowMs };
+        buckets.set(key, bucket);
+      }
+      if (bucket.count >= options.max) {
+        res.setHeader('Retry-After', Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)));
+        res.status(429).json({ error: 'Too many failed authentication attempts; try again later' });
+        return false;
+      }
+      bucket.count++;
+      return true;
+    },
+    release: (req) => {
+      const { bucket } = getActiveBucket(req, Date.now());
+      if (bucket && bucket.count > 0) bucket.count--;
+    },
     isBlocked: (req) => {
       const now = Date.now();
       const { bucket } = getActiveBucket(req, now);
@@ -215,6 +248,8 @@ export function createWebSecurity(options: WebSecurityOptions): {
   expensiveRateLimit: RequestHandler;
   checkAuthNotRateLimited: (req: Request, res: Response) => boolean;
   recordAuthFailure: (req: Request, res: Response) => boolean;
+  reserveAuthAttempt: (req: Request, res: Response) => boolean;
+  releaseAuthAttempt: (req: Request) => void;
   verifyPassword: (candidate: string) => Promise<boolean>;
   getSessionFromRequest: (req: Request) => VerifiedSession | null;
   hasValidSessionCookie: (req: Request) => boolean;
@@ -241,6 +276,9 @@ export function createWebSecurity(options: WebSecurityOptions): {
 
   const recordAuthFailure = (req: Request, res: Response): boolean =>
     authFailureLimiter.recordFailure(req, res);
+  const reserveAuthAttempt = (req: Request, res: Response): boolean =>
+    authFailureLimiter.reserve(req, res);
+  const releaseAuthAttempt = (req: Request): void => authFailureLimiter.release(req);
 
   const signSessionPayload = (payload: string): string | null => {
     const secret = authStore.getSessionSecret();
@@ -411,14 +449,27 @@ export function createWebSecurity(options: WebSecurityOptions): {
       return;
     }
 
-    if (await isAuthenticated(req)) {
-      next();
+    // A request that presents no credentials at all (e.g. an expired browser tab
+    // polling the API) is simply unauthenticated. Counting it as a failed guess
+    // would let anyone lock the owner out of login (all clients behind a Docker
+    // NAT / reverse proxy / hidden service share one source address).
+    const presentedBasic = parseBasicCredentials(req.headers.authorization);
+    if (!presentedBasic) {
+      res.status(401).json({ error: 'Authentication required' });
       return;
     }
 
-    if (!recordAuthFailure(req, res)) {
-      res.status(401).json({ error: 'Authentication required' });
+    // Take the attempt BEFORE the slow scrypt verification so a burst of parallel
+    // guesses cannot all pass the limiter while the counter is still zero.
+    if (!reserveAuthAttempt(req, res)) {
+      return;
     }
+    if (await isAuthenticated(req)) {
+      releaseAuthAttempt(req);
+      next();
+      return;
+    }
+    res.status(401).json({ error: 'Authentication required' });
   });
 
   const mutationGuard: RequestHandler = (req, res, next) => {
@@ -468,6 +519,8 @@ export function createWebSecurity(options: WebSecurityOptions): {
     expensiveRateLimit: createRateLimiter({ prefix: 'expensive', windowMs: 60_000, max: 20 }),
     checkAuthNotRateLimited,
     recordAuthFailure,
+    reserveAuthAttempt,
+    releaseAuthAttempt,
     verifyPassword,
     getSessionFromRequest,
     hasValidSessionCookie,

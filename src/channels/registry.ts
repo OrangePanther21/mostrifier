@@ -13,8 +13,17 @@ const log = logger.child('channels');
  * Adding a new channel (e.g., Signal or Nostr DM) only requires implementing
  * NotificationChannel and registering it here.
  */
+const RECOVERY_INTERVAL_MS = 30_000;
+
+function isRestartableState(state: ChannelStatus['state']): boolean {
+  return state === 'error' || state === 'disabled' || state === 'disconnected';
+}
+
 export class ChannelRegistry extends EventEmitter {
   private channels = new Map<ChannelType, NotificationChannel>();
+  private syncChain: Promise<void> = Promise.resolve();
+  private latestConfig: AppConfig | null = null;
+  private recoveryTimer: NodeJS.Timeout | null = null;
 
   register(channel: NotificationChannel): void {
     this.channels.set(channel.id, channel);
@@ -38,7 +47,48 @@ export class ChannelRegistry extends EventEmitter {
     return this.getAll().map((c) => c.getStatus());
   }
 
-  async syncWithConfig(cfg: AppConfig): Promise<void> {
+  /**
+   * Applies configuration to every channel. Calls are serialized so overlapping
+   * config changes can never interleave start()/stop() on the same channel.
+   */
+  syncWithConfig(cfg: AppConfig): Promise<void> {
+    this.latestConfig = cfg;
+    const run = this.syncChain.catch(() => undefined).then(() => this.applyConfig(cfg));
+    this.syncChain = run;
+    return run;
+  }
+
+  /**
+   * Periodically retries enabled channels stuck in `error`/`disconnected` (for
+   * example a Signal sidecar or Telegram that was not reachable at boot).
+   * Channels that are connected, connecting or waiting for a QR scan are left alone.
+   */
+  startRecoveryLoop(intervalMs = RECOVERY_INTERVAL_MS): void {
+    if (this.recoveryTimer) return;
+    this.recoveryTimer = setInterval(() => {
+      const cfg = this.latestConfig;
+      if (!cfg) return;
+      const needsRecovery = this.getAll().some((c) => {
+        const status = c.getStatus();
+        if (!status.enabled || c.id === 'whatsapp') return false;
+        return status.state === 'error' || status.state === 'disconnected';
+      });
+      if (!needsRecovery) return;
+      this.syncWithConfig(cfg).catch((err) =>
+        log.warn('Channel recovery attempt failed', { error: String(err) })
+      );
+    }, intervalMs);
+    this.recoveryTimer.unref?.();
+  }
+
+  stopRecoveryLoop(): void {
+    if (this.recoveryTimer) {
+      clearInterval(this.recoveryTimer);
+      this.recoveryTimer = null;
+    }
+  }
+
+  private async applyConfig(cfg: AppConfig): Promise<void> {
     const wa = this.get<BaileysWhatsAppChannel>('whatsapp');
     if (wa) {
       if (cfg.channels.whatsapp.enabled) {
@@ -60,7 +110,7 @@ export class ChannelRegistry extends EventEmitter {
       const { changed } = tg.configure(cfg.channels.telegram.enabled, cfg.channels.telegram.botToken);
 
       if (shouldRun) {
-        if (changed || prevStatus.state !== 'connected') {
+        if (changed || isRestartableState(prevStatus.state)) {
           await tg.start();
         }
       } else if (prevStatus.state !== 'disabled') {
@@ -80,7 +130,9 @@ export class ChannelRegistry extends EventEmitter {
       );
 
       if (cfg.channels.signal.enabled) {
-        if (changed || prevStatus.state !== 'connected') {
+        // Unrelated config saves must not restart a channel that is connected,
+        // connecting, or showing a QR code the user is currently scanning.
+        if (changed || isRestartableState(prevStatus.state)) {
           await sig.start();
         }
       } else if (prevStatus.state !== 'disabled') {
@@ -90,6 +142,7 @@ export class ChannelRegistry extends EventEmitter {
   }
 
   async stopAll(): Promise<void> {
+    this.stopRecoveryLoop();
     await Promise.allSettled(this.getAll().map((c) => c.stop()));
   }
 }

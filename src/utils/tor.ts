@@ -21,6 +21,13 @@ export function normalizeTorProxyUrl(raw: string): string {
   if (!parsed.hostname) {
     throw new Error('Tor proxy URL must include a hostname');
   }
+  try {
+    // socks-proxy-agent percent-decodes credentials and throws on bad escapes.
+    decodeURIComponent(parsed.username);
+    decodeURIComponent(parsed.password);
+  } catch {
+    throw new Error('Tor proxy URL credentials contain an invalid percent-escape (encode "%" as "%25")');
+  }
   if (!parsed.port) {
     parsed.port = '9050';
   }
@@ -94,6 +101,12 @@ export class TorProxyManager {
       this.routeTelegram !== cfg.routeTelegram ||
       this.routeWhatsApp !== cfg.routeWhatsApp ||
       this.configError !== configError;
+    // Toggling only a per-target route flag must not tear down the shared agent
+    // (that would abort unrelated in-flight Telegram/price requests).
+    const agentInputsChanged =
+      this.enabled !== cfg.enabled ||
+      this.proxyUrl !== normalized ||
+      this.configError !== configError;
 
     this.enabled = cfg.enabled;
     this.proxyUrl = normalized;
@@ -103,7 +116,7 @@ export class TorProxyManager {
     this.routeWhatsApp = cfg.routeWhatsApp;
     this.configError = configError;
 
-    if (changed) {
+    if (agentInputsChanged) {
       if (this.agent) {
         try {
           this.agent.destroy();
@@ -113,13 +126,22 @@ export class TorProxyManager {
         this.agent = null;
       }
       if (this.enabled && !this.configError && this.proxyUrl) {
-        this.agent = new SocksProxyAgent(this.proxyUrl, { keepAlive: true });
-        log.info('Outbound Tor SOCKS5H proxy enabled', {
-          nostr: this.routeNostr,
-          prices: this.routePrices,
-          telegram: this.routeTelegram,
-          whatsapp: this.routeWhatsApp
-        });
+        try {
+          this.agent = new SocksProxyAgent(this.proxyUrl, { keepAlive: true });
+        } catch (err) {
+          // Never throw out of configure(): fail closed instead (getAgentFor throws).
+          this.agent = null;
+          this.configError = err instanceof Error ? err.message : 'Invalid Tor proxy URL';
+          log.warn('Tor proxy agent could not be created (failing closed)', { error: this.configError });
+        }
+        if (this.agent) {
+          log.info('Outbound Tor SOCKS5H proxy enabled', {
+            nostr: this.routeNostr,
+            prices: this.routePrices,
+            telegram: this.routeTelegram,
+            whatsapp: this.routeWhatsApp
+          });
+        }
       } else if (this.enabled && this.configError) {
         log.warn('Tor enabled with invalid proxy URL (failing closed)', { error: this.configError });
       }
@@ -270,8 +292,9 @@ export class TorProxyManager {
       };
     }
 
-    const tempAgent = new SocksProxyAgent(testUrl);
+    let tempAgent: SocksProxyAgent | null = null;
     try {
+      tempAgent = new SocksProxyAgent(testUrl);
       const res = await TorProxyManager.requestWithAgent('https://check.torproject.org/api/ip', tempAgent, {
         headers: { Accept: 'application/json', 'User-Agent': 'Mostrifier/1.0' },
         timeoutMs: 20_000,
@@ -304,7 +327,7 @@ export class TorProxyManager {
       };
     } finally {
       try {
-        tempAgent.destroy();
+        tempAgent?.destroy();
       } catch {
         // ignore
       }

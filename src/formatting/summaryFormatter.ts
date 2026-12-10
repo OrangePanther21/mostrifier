@@ -14,7 +14,7 @@ const STRINGS: Record<
     buy: string;
     sell: string;
     volume: string;
-    avgPremium: string;
+    medianPremium: string;
     premiumSettled: string;
     premiumListed: string;
     nodeHealth: string;
@@ -30,7 +30,7 @@ const STRINGS: Record<
     buy: 'BUY',
     sell: 'SELL',
     volume: 'Volume',
-    avgPremium: 'Avg Premium',
+    medianPremium: 'Median Premium',
     premiumSettled: 'settled',
     premiumListed: 'listed',
     nodeHealth: 'Mostro Node Health',
@@ -46,7 +46,7 @@ const STRINGS: Record<
     buy: 'COMPRA',
     sell: 'VENTA',
     volume: 'Volumen',
-    avgPremium: 'Prima Promedio',
+    medianPremium: 'Prima Mediana',
     premiumSettled: 'completadas',
     premiumListed: 'publicadas',
     nodeHealth: 'Salud de Nodos Mostro',
@@ -77,8 +77,8 @@ function resolveCurrencyPremiums(
   cStats: CurrencyStats24h,
   source: PremiumSource
 ): { buyAvg: number | null; sellAvg: number | null; basis: 'settled' | 'listed' } {
-  const completedBuy = cStats.completedPremiums?.buy.avg ?? null;
-  const completedSell = cStats.completedPremiums?.sell.avg ?? null;
+  const completedBuy = cStats.completedPremiums?.buy.median ?? null;
+  const completedSell = cStats.completedPremiums?.sell.median ?? null;
   const hasCompleted = completedBuy !== null || completedSell !== null;
 
   if (source === 'completed_only') {
@@ -88,8 +88,8 @@ function resolveCurrencyPremiums(
     return { buyAvg: completedBuy, sellAvg: completedSell, basis: 'settled' };
   }
   return {
-    buyAvg: cStats.premiums.buy.avg,
-    sellAvg: cStats.premiums.sell.avg,
+    buyAvg: cStats.premiums.buy.median,
+    sellAvg: cStats.premiums.sell.median,
     basis: 'listed'
   };
 }
@@ -219,7 +219,7 @@ export function formatDailySummary(params: {
           if (buyAvg !== null) parts.push(`${buyAvg >= 0 ? '+' : ''}${buyAvg.toFixed(1)}% (${s.buy})`);
           if (sellAvg !== null) parts.push(`${sellAvg >= 0 ? '+' : ''}${sellAvg.toFixed(1)}% (${s.sell})`);
           const basisTag = basis === 'settled' ? s.premiumSettled : s.premiumListed;
-          const label = `${s.avgPremium} (${basisTag})`;
+          const label = `${s.medianPremium} (${basisTag})`;
           wa.push(`*${label}:* ${parts.join(' / ')}`);
           tg.push(`<b>${escapeHtml(label)}:</b> ${escapeHtml(parts.join(' / '))}`);
         }
