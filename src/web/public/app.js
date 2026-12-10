@@ -490,9 +490,8 @@ function renderConfig() {
   $('ls-ext-api-url').value = ls.externalApiUrl || '';
   $('ls-ext-domain').value = ls.externalDomain || '';
   $('ls-ext-api-key').value = '';
-  $('ls-ext-api-key-hint').textContent = ls.hasExternalApiKey
-    ? 'An API key is saved. Leave empty to keep it.'
-    : 'Sent as X-Api-Key (Shlink), signature (YOURLS), or Authorization: Bearer (Custom).';
+  state.clearShortenerApiKey = false;
+  updateShortenerKeyControls();
   $('ls-privacy-ack').checked = Boolean(ls.privacyWarningAccepted);
   toggleShortenerFields();
   const lsChip = $('shortener-status-chip');
@@ -634,6 +633,7 @@ function updateSaveButtonsState() {
     lsForm.externalApiUrl !== (lsCfg.externalApiUrl || '') ||
     lsForm.externalDomain !== (lsCfg.externalDomain || '') ||
     Boolean(lsForm.externalApiKey) ||
+    Boolean(lsForm.clearExternalApiKey) ||
     lsForm.privacyWarningAccepted !== Boolean(lsCfg.privacyWarningAccepted);
   setBtn('save-shortener-btn', lsDirty);
   const testShortenerBtn = $('test-shortener-btn');
@@ -698,6 +698,25 @@ function toggleShortenerFields() {
   }
 }
 
+function updateShortenerKeyControls() {
+  const hasSaved = Boolean(state.config?.linkShortener?.hasExternalApiKey);
+  const clearBtn = $('ls-clear-api-key-btn');
+  const hint = $('ls-ext-api-key-hint');
+  const typed = $('ls-ext-api-key').value.trim();
+  if (clearBtn) {
+    clearBtn.style.display = hasSaved && !state.clearShortenerApiKey && !typed ? 'inline-flex' : 'none';
+  }
+  if (hint) {
+    if (state.clearShortenerApiKey) {
+      hint.textContent = 'Saved API key will be removed when you save.';
+    } else if (hasSaved) {
+      hint.textContent = 'An API key is saved. Leave empty to keep it, or click Clear saved key to remove it.';
+    } else {
+      hint.textContent = 'Sent as X-Api-Key (Shlink), signature (YOURLS), or Authorization: Bearer (Custom).';
+    }
+  }
+}
+
 function readLinkShortenerForm() {
   const ttl = Math.min(90, Math.max(1, parseInt($('ls-builtin-ttl').value, 10) || 7));
   const payload = {
@@ -712,6 +731,8 @@ function readLinkShortenerForm() {
   const key = $('ls-ext-api-key').value.trim();
   if (key) {
     payload.externalApiKey = key;
+  } else if (state.clearShortenerApiKey) {
+    payload.clearExternalApiKey = true;
   }
   return payload;
 }
@@ -756,6 +777,7 @@ function renderRoutes() {
               <span>•</span>
               <span>Side: ${r.side.toUpperCase()}</span>
               ${r.deleteInactive ? '<span>• Auto-delete</span>' : ''}
+              ${r.includeHashtags ? '<span>• Hashtags</span>' : ''}
             </div>
           </div>
           <div class="item-actions">
@@ -895,6 +917,7 @@ async function openRouteModal(route = null) {
   $('rm-lang').value = route?.language || 'EN';
   $('rm-link-override').value = route?.orderLinkTemplate || '';
   $('rm-delete-inactive').checked = route ? Boolean(route.deleteInactive) : true;
+  $('rm-include-hashtags').checked = Boolean(route?.includeHashtags);
   $('rm-daily-summary').checked = route ? Boolean(route.dailySummary) : true;
   $('rm-enabled').checked = route ? Boolean(route.enabled) : true;
 
@@ -1004,6 +1027,7 @@ function buildRouteFromModal() {
     language: $('rm-lang').value,
     deleteInactive: $('rm-delete-inactive').checked,
     dailySummary: $('rm-daily-summary').checked,
+    includeHashtags: $('rm-include-hashtags').checked,
     orderLinkTemplate: $('rm-link-override').value.trim() || undefined
   };
 
@@ -1430,12 +1454,27 @@ function bindEvents() {
     toggleShortenerFields();
     updateSaveButtonsState();
   });
+  $('ls-ext-api-key').addEventListener('input', () => {
+    if ($('ls-ext-api-key').value.trim()) {
+      state.clearShortenerApiKey = false;
+    }
+    updateShortenerKeyControls();
+    updateSaveButtonsState();
+  });
+  $('ls-clear-api-key-btn').addEventListener('click', () => {
+    $('ls-ext-api-key').value = '';
+    state.clearShortenerApiKey = true;
+    updateShortenerKeyControls();
+    updateSaveButtonsState();
+  });
 
   $('save-shortener-btn').addEventListener('click', async () => {
     const linkShortener = readLinkShortenerForm();
     const ok = await saveConfigPatch({ linkShortener }, 'Link shortener settings saved');
     if (ok) {
       $('ls-ext-api-key').value = '';
+      state.clearShortenerApiKey = false;
+      updateShortenerKeyControls();
       updateSaveButtonsState();
     }
   });

@@ -233,7 +233,6 @@ export class OrderDispatcher {
     if (matchingRoutes.length === 0) return;
 
     const node = this.orderRepo.getNode(order.nodePubkey);
-    const nodeHealthPercent = this.statsRepo.getNodeHealthPercent(order.nodePubkey);
     const linkRelays = node?.relays && node.relays.length > 0 ? node.relays : currentCfg.relays;
     const shortenedByTemplate = new Map<string, Promise<string | null>>();
 
@@ -277,10 +276,10 @@ export class OrderDispatcher {
           order,
           language: route.language,
           node,
-          nodeHealthPercent,
           btcPrice: resolvedBtcPrice,
           orderLinkTemplate: effectiveTemplate,
           orderUrlOverride: resolvedOrderUrl,
+          includeHashtags: Boolean(route.includeHashtags),
           relays: currentCfg.relays
         });
 

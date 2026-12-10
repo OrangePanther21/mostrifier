@@ -80,6 +80,7 @@ export const RouteRuleSchema = z.object({
   language: LanguageSchema.default('EN'),
   deleteInactive: z.boolean().default(true),
   dailySummary: z.boolean().default(true),
+  includeHashtags: z.boolean().default(false),
   orderLinkTemplate: OrderLinkTemplateSchema.optional()
 });
 export type RouteRule = z.infer<typeof RouteRuleSchema>;

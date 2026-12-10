@@ -41,6 +41,16 @@ export function normalizeBaseUrl(raw: string): string {
   return parsed.toString().replace(/\/+$/, '');
 }
 
+export function normalizeBuiltinBaseUrl(raw: string): string {
+  const normalized = normalizeBaseUrl(raw);
+  if (!normalized) return '';
+  const parsed = new URL(normalized);
+  if (parsed.pathname && parsed.pathname !== '/') {
+    throw new Error('Built-in shortener base URL must be a bare domain origin (e.g. https://go.yourdomain.com) with no path');
+  }
+  return parsed.origin;
+}
+
 export function validateShortenerConfig(cfg: LinkShortenerConfig): string | null {
   if (cfg.mode === 'none') return null;
   if (cfg.mode === 'builtin') {
@@ -48,7 +58,7 @@ export function validateShortenerConfig(cfg: LinkShortenerConfig): string | null
       return 'Built-in shortener requires a public base URL (e.g. https://go.yourdomain.com)';
     }
     try {
-      normalizeBaseUrl(cfg.builtinBaseUrl);
+      normalizeBuiltinBaseUrl(cfg.builtinBaseUrl);
     } catch (err) {
       return err instanceof Error ? err.message : 'Invalid built-in shortener base URL';
     }
@@ -243,7 +253,7 @@ export class LinkShortenerService {
 
     try {
       if (cfg.mode === 'builtin') {
-        const base = normalizeBaseUrl(cfg.builtinBaseUrl);
+        const base = normalizeBuiltinBaseUrl(cfg.builtinBaseUrl);
         // Create a real short-lived test entry so the operator can verify their reverse proxy
         const row = this.shortLinkRepo.getOrCreate('__test__:shortener', sampleLongUrl, 15 * 60 * 1000);
         return {
@@ -280,7 +290,7 @@ export class LinkShortenerService {
   }
 
   private shortenBuiltin(longUrl: string, orderKey: string, cfg: LinkShortenerConfig): string {
-    const base = normalizeBaseUrl(cfg.builtinBaseUrl);
+    const base = normalizeBuiltinBaseUrl(cfg.builtinBaseUrl);
     const ttlMs = Math.max(1, cfg.builtinTtlDays || 7) * 24 * 60 * 60 * 1000;
     const row = this.shortLinkRepo.getOrCreate(orderKey, longUrl, ttlMs);
     return `${base}/o/${row.code}`;

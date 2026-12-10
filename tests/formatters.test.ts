@@ -88,30 +88,42 @@ describe('Formatters (Order & Daily Summary)', () => {
     ).toBe(false);
   });
 
-  it('formats EN and ES order messages with sats range estimates and reputation', () => {
+  it('formats EN and ES order messages with sats range estimates, reputation, optional hashtags, and no UUID/uptime', () => {
     const en = formatOrderMessage({
       order: sampleOrder,
       language: 'EN',
-      nodeHealthPercent: 98,
       btcPrice: 100000,
       orderLinkTemplate: 'https://mostro.network/app/#/order_link/{orderId}'
     });
 
-    expect(en.whatsappText).toContain('🟢 BUY Order — Kmbalache ✅ 98%');
+    expect(en.whatsappText).toContain('*🟢 BUY Order (Kmbalache)*');
+    expect(en.whatsappText).not.toContain('✅');
     expect(en.whatsappText).toContain('100 - 500 USD');
     expect(en.whatsappText).toContain('(-1.5%)');
     expect(en.whatsappText).toContain('Zelle, Wire');
     expect(en.whatsappText).toContain('⭐ 4.8 (24 reviews) · 200 days');
-    expect(en.whatsappText).toContain('#BUYUSD');
+    expect(en.whatsappText).not.toContain('#BUYUSD');
     expect(en.ctaLabel).toBe('Sell sats on Mostro');
-    expect(en.telegramHtml).toContain('<b>🟢 BUY Order');
+    expect(en.telegramHtml).toContain('<b>🟢 BUY Order (Kmbalache)</b>');
+    expect(en.telegramHtml).not.toContain(sampleOrder.orderId);
+    expect(en.telegramHtml).not.toContain('#BUYUSD');
+
+    const enWithHashtags = formatOrderMessage({
+      order: sampleOrder,
+      language: 'EN',
+      btcPrice: 100000,
+      includeHashtags: true
+    });
+    expect(enWithHashtags.whatsappText).toContain('#BUYUSD');
+    expect(enWithHashtags.telegramHtml).toContain('#BUYUSD');
+    expect(enWithHashtags.telegramHtml).not.toContain(sampleOrder.orderId);
 
     const es = formatOrderMessage({
       order: sampleOrder,
       language: 'ES',
       btcPrice: 100000
     });
-    expect(es.whatsappText).toContain('🟢 Orden de COMPRA');
+    expect(es.whatsappText).toContain('*🟢 Orden de COMPRA (Kmbalache)*');
     expect(es.whatsappText).toContain('24 reseñas');
     expect(es.ctaLabel).toBe('Vender sats en Mostro');
   });

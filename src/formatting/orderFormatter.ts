@@ -194,10 +194,10 @@ export function formatOrderMessage(params: {
   order: MostroOrder;
   language: Language;
   node?: MostroNodeInfo;
-  nodeHealthPercent?: number | null;
   btcPrice?: number | null;
   orderLinkTemplate?: string;
   orderUrlOverride?: string | null;
+  includeHashtags?: boolean;
   relays?: string[];
   nowMs?: number;
 }): FormattedOrderMessage {
@@ -205,10 +205,10 @@ export function formatOrderMessage(params: {
     order,
     language,
     node,
-    nodeHealthPercent = null,
     btcPrice = null,
     orderLinkTemplate,
     orderUrlOverride,
+    includeHashtags = false,
     relays = [],
     nowMs = Date.now()
   } = params;
@@ -218,7 +218,6 @@ export function formatOrderMessage(params: {
   const sideHeader = order.kind === 'buy' ? s.buyHeader : s.sellHeader;
   const ctaLabel = order.kind === 'buy' ? s.buyCta : s.sellCta;
   const nodeLabel = node?.name || order.nodeName || `${order.nodeNpub.slice(0, 12)}…`;
-  const healthBadge = getHealthBadge(nodeHealthPercent, node?.healthStatus);
 
   // Format fiat amount + sats estimate
   const premiumVal = order.premium ?? 0;
@@ -286,7 +285,7 @@ export function formatOrderMessage(params: {
 
   // WhatsApp text
   const waLines: string[] = [
-    `*${sideHeader} — ${nodeLabel}${healthBadge}*`,
+    `*${sideHeader} (${nodeLabel})*`,
     `━━━━━━━━━━━━━━━━━━━━━`,
     `💰 *${s.amount}:* ${amountLine}`,
     `💵 *${s.rate}:* ${rateLine}`,
@@ -303,11 +302,13 @@ export function formatOrderMessage(params: {
   if (orderUrl) {
     waLines.push(`🔗 ${orderUrl}`);
   }
-  waLines.push(tagHash);
+  if (includeHashtags) {
+    waLines.push(tagHash);
+  }
 
   // Telegram HTML
   const tgLines: string[] = [
-    `<b>${escapeHtml(sideHeader)} — ${escapeHtml(nodeLabel)}${escapeHtml(healthBadge)}</b>`,
+    `<b>${escapeHtml(sideHeader)} (${escapeHtml(nodeLabel)})</b>`,
     `━━━━━━━━━━━━━━━━━━━━━`,
     `💰 <b>${escapeHtml(s.amount)}:</b> ${escapeHtml(amountLine)}`,
     `💵 <b>${escapeHtml(s.rate)}:</b> ${escapeHtml(rateLine)}`,
@@ -321,7 +322,9 @@ export function formatOrderMessage(params: {
   if (expiry) {
     tgLines.push(`⏳ <b>${escapeHtml(s.expiresIn)}:</b> ${escapeHtml(expiry)}`);
   }
-  tgLines.push(`<code>${escapeHtml(order.orderId)}</code>  ${escapeHtml(tagHash)}`);
+  if (includeHashtags) {
+    tgLines.push(escapeHtml(tagHash));
+  }
 
   return {
     whatsappText: waLines.join('\n'),

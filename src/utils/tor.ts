@@ -274,6 +274,11 @@ export class TorProxyManager {
           headers
         },
         (res) => {
+          const declaredLen = Number(res.headers['content-length']);
+          if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+            req.destroy(new Error('Response exceeded maximum size limit'));
+            return;
+          }
           const chunks: Buffer[] = [];
           let total = 0;
           res.on('data', (chunk: Buffer) => {

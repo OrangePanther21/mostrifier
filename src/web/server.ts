@@ -32,6 +32,7 @@ import {
   LinkShortenerService,
   isValidHttpUrl,
   normalizeBaseUrl,
+  normalizeBuiltinBaseUrl,
   resolveExternalApiKey,
   validateShortenerConfig
 } from '../utils/linkShortener.js';
@@ -559,7 +560,7 @@ export class WebServer {
           const clearKey = lsPatch.clearExternalApiKey === true;
           delete lsPatch.clearExternalApiKey;
           if (typeof lsPatch.builtinBaseUrl === 'string' && lsPatch.builtinBaseUrl.trim()) {
-            lsPatch.builtinBaseUrl = normalizeBaseUrl(lsPatch.builtinBaseUrl);
+            lsPatch.builtinBaseUrl = normalizeBuiltinBaseUrl(lsPatch.builtinBaseUrl);
           }
           if (typeof lsPatch.externalApiUrl === 'string' && lsPatch.externalApiUrl.trim()) {
             lsPatch.externalApiUrl = normalizeBaseUrl(lsPatch.externalApiUrl);
@@ -688,16 +689,18 @@ export class WebServer {
         const current = this.deps.configStore.get();
         const incoming =
           req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-            ? (req.body as Partial<AppConfig['linkShortener']>)
+            ? (req.body as Partial<AppConfig['linkShortener']> & { clearExternalApiKey?: boolean })
             : {};
+        const clearKey = incoming.clearExternalApiKey === true;
         const candidateRaw: Record<string, unknown> = {
           ...current.linkShortener,
           ...incoming,
-          externalApiKey: resolveExternalApiKey(current.linkShortener, incoming)
+          externalApiKey: clearKey ? '' : resolveExternalApiKey(current.linkShortener, incoming)
         };
+        delete candidateRaw.clearExternalApiKey;
         try {
           if (typeof candidateRaw.builtinBaseUrl === 'string' && candidateRaw.builtinBaseUrl.trim()) {
-            candidateRaw.builtinBaseUrl = normalizeBaseUrl(candidateRaw.builtinBaseUrl);
+            candidateRaw.builtinBaseUrl = normalizeBuiltinBaseUrl(candidateRaw.builtinBaseUrl);
           }
           if (typeof candidateRaw.externalApiUrl === 'string' && candidateRaw.externalApiUrl.trim()) {
             candidateRaw.externalApiUrl = normalizeBaseUrl(candidateRaw.externalApiUrl);

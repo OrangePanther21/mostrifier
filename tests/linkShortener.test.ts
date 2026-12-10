@@ -112,6 +112,14 @@ describe('Link Shortener', () => {
     expect(
       validateShortenerConfig({
         ...base,
+        mode: 'builtin',
+        builtinBaseUrl: 'https://go.example.com/subpath'
+      })
+    ).toMatch(/bare domain origin/i);
+
+    expect(
+      validateShortenerConfig({
+        ...base,
         mode: 'external',
         externalProvider: 'isgd',
         privacyWarningAccepted: false
@@ -547,6 +555,33 @@ describe('Link Shortener', () => {
       // Unknown code returns 404
       const missing = await rawHttpGet('/o/zzzzzzz', 'go.example.com');
       expect(missing.status).toBe(404);
+
+      // Reject built-in base URL with a path prefix
+      const badPathRes = await fetch(`${baseUrl}/api/config`, {
+        method: 'PATCH',
+        headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          linkShortener: {
+            mode: 'builtin',
+            builtinBaseUrl: 'https://go.example.com/mostro'
+          }
+        })
+      });
+      expect(badPathRes.status).toBe(400);
+
+      // Clear saved external API key explicitly via clearExternalApiKey
+      const clearKeyRes = await fetch(`${baseUrl}/api/config`, {
+        method: 'PATCH',
+        headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          linkShortener: { clearExternalApiKey: true }
+        })
+      });
+      expect(clearKeyRes.status).toBe(200);
+      const cleared = (await clearKeyRes.json()) as {
+        config: AppConfig & { linkShortener: { hasExternalApiKey?: boolean } };
+      };
+      expect(cleared.config.linkShortener.hasExternalApiKey).toBe(false);
 
       // Disabling built-in mode stops serving redirects
       const disableRes = await fetch(`${baseUrl}/api/config`, {

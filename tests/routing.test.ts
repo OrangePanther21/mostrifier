@@ -199,7 +199,8 @@ describe('Routing & Parallel Multi-Channel Dispatch', () => {
           side: 'all',
           language: 'ES',
           deleteInactive: true,
-          dailySummary: true
+          dailySummary: true,
+          includeHashtags: true
         }
       ]
     });
@@ -215,11 +216,14 @@ describe('Routing & Parallel Multi-Channel Dispatch', () => {
     const order = makeOrder();
     await dispatcher.handleOrderEvent(order);
 
-    // Sent to both channels
+    // Sent to both channels; per-route includeHashtags respected and UUID omitted in Telegram
     expect(wa.sent).toHaveLength(1);
     expect(tg.sent).toHaveLength(1);
-    expect(wa.sent[0].payload.text).toContain('SELL Order');
-    expect(tg.sent[0].payload.html).toContain('Orden de VENTA');
+    expect(wa.sent[0].payload.text).toContain('*🔴 SELL Order (TestMostro)*');
+    expect(wa.sent[0].payload.text).not.toContain('#SELLEUR');
+    expect(tg.sent[0].payload.html).toContain('<b>🔴 Orden de VENTA (TestMostro)</b>');
+    expect(tg.sent[0].payload.html).toContain('#SELLEUR');
+    expect(tg.sent[0].payload.html).not.toContain('ord-1');
     expect(tg.sent[0].payload.button?.url).toContain('ord-1');
 
     // Duplicate event for same order must NOT re-send

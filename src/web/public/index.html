@@ -653,7 +653,10 @@
                 <div class="form-grid" id="ls-ext-auth-grid">
                   <div class="form-group">
                     <label for="ls-ext-api-key">API Key / Token</label>
-                    <input type="password" id="ls-ext-api-key" class="mono" autocomplete="off" placeholder="Paste API key or leave blank to keep saved">
+                    <div style="display: flex; gap: 8px; align-items: center;">
+                      <input type="password" id="ls-ext-api-key" class="mono" autocomplete="off" placeholder="Paste API key or leave blank to keep saved" style="flex: 1;">
+                      <button type="button" class="btn btn-secondary btn-sm" id="ls-clear-api-key-btn" style="display: none; white-space: nowrap;">Clear saved key</button>
+                    </div>
                     <span class="form-hint" id="ls-ext-api-key-hint">Sent as <code>X-Api-Key</code> (Shlink), <code>signature</code> (YOURLS), or <code>Authorization: Bearer</code> (Custom).</span>
                   </div>
                   <div class="form-group" id="ls-ext-domain-group">
@@ -950,6 +953,10 @@
       <div class="switch-row">
         <span class="switch-label">Auto-delete message when order is taken/canceled/expired</span>
         <label class="switch"><input type="checkbox" id="rm-delete-inactive" checked><span class="slider"></span></label>
+      </div>
+      <div class="switch-row">
+        <span class="switch-label">Include hashtags (e.g. #BUYUSD, #SELLPYG)</span>
+        <label class="switch"><input type="checkbox" id="rm-include-hashtags"><span class="slider"></span></label>
       </div>
       <div class="switch-row">
         <span class="switch-label">Receive Daily Summary on this route</span>
