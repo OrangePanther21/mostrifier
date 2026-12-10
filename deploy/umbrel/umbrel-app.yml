@@ -2,7 +2,7 @@ manifestVersion: 1
 id: mostrifier
 category: finance
 name: Mostrifier
-version: "1.2.0"
+version: "1.2.1"
 tagline: Real-time WhatsApp, Telegram & Signal alerts for Mostro P2P orders
 description: >-
   Monitor Mostro P2P order books over Nostr (NIP-69)
@@ -40,9 +40,8 @@ permissions: []
 submitter: Orange Panther
 submission: https://github.com/getumbrel/umbrel-apps
 releaseNotes: >-
-  Version 1.2.0 - Signal Channel, Outbound Tor SOCKS5H Proxy & Security Hardening
+  Version 1.2.1 - Configurable Daily Summary Premium Calculation
 
-  - Add Signal notification channel via signal-cli-rest-api with QR device linking, live group picker, and automatic remote-delete
-  - Add fail-closed outbound Tor SOCKS5H proxy support for Nostr (.onion relays supported), Yadio prices, Telegram, and optional WhatsApp
-  - Harden authentication, session revocation (persisted in SQLite), order-link validation, NIP-65 relay isolation, and pending-order retention
-  - Improve Channel & Settings Web UI with dirty-state Save buttons and cleaner link/unlink controls
+  - Track order completion status (`success`/`canceled`/`expired`) in 24h offer stats (SQLite schema v4)
+  - Compute outlier-resistant 24h median premiums for completed trades and listed offers
+  - Add Premium Calculation Source setting in Daily Summary (completed trades with listed fallback, completed trades only, or all listed offers) and label output as settled vs listed
