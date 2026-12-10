@@ -215,6 +215,26 @@ const MIGRATIONS: Migration[] = [
           ON stats_offers(hour_bucket, status);
       `);
     }
+  },
+  {
+    version: 5,
+    name: 'short_links',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS short_links (
+          code TEXT PRIMARY KEY,
+          order_key TEXT NOT NULL,
+          target_url TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_short_links_order_target
+          ON short_links(order_key, target_url);
+        CREATE INDEX IF NOT EXISTS idx_short_links_expires
+          ON short_links(expires_at);
+      `);
+    }
   }
 ];
 

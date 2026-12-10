@@ -126,6 +126,7 @@ export class ConfigStore extends EventEmitter {
         routeTelegram: process.env.TOR_ROUTE_TELEGRAM !== 'false',
         routeWhatsApp: process.env.TOR_ROUTE_WHATSAPP === 'true'
       },
+      linkShortener: {},
       dailySummary: {}
     });
   }
@@ -185,6 +186,12 @@ export class ConfigStore extends EventEmitter {
             ...patch.tor
           }
         : this.config.tor,
+      linkShortener: patch.linkShortener
+        ? {
+            ...this.config.linkShortener,
+            ...patch.linkShortener
+          }
+        : this.config.linkShortener,
       dailySummary: patch.dailySummary
         ? {
             ...this.config.dailySummary,

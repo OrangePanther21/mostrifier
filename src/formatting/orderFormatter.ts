@@ -197,6 +197,7 @@ export function formatOrderMessage(params: {
   nodeHealthPercent?: number | null;
   btcPrice?: number | null;
   orderLinkTemplate?: string;
+  orderUrlOverride?: string | null;
   relays?: string[];
   nowMs?: number;
 }): FormattedOrderMessage {
@@ -207,6 +208,7 @@ export function formatOrderMessage(params: {
     nodeHealthPercent = null,
     btcPrice = null,
     orderLinkTemplate,
+    orderUrlOverride,
     relays = [],
     nowMs = Date.now()
   } = params;
@@ -276,7 +278,10 @@ export function formatOrderMessage(params: {
 
   const expiry = formatRelativeExpiry(order.expiresAt, nowMs);
   const linkRelays = node?.relays && node.relays.length > 0 ? node.relays : relays;
-  const orderUrl = buildOrderUrl(orderLinkTemplate, order, linkRelays);
+  const orderUrl =
+    orderUrlOverride !== undefined
+      ? orderUrlOverride
+      : buildOrderUrl(orderLinkTemplate, order, linkRelays);
   const tagHash = `#${order.kind.toUpperCase()}${order.fiatCode}`;
 
   // WhatsApp text

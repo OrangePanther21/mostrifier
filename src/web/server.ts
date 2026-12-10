@@ -12,6 +12,7 @@ import {
   BotToggleSchema,
   COUNTRY_CODES,
   DEFAULT_CURRENCIES,
+  LinkShortenerConfigSchema,
   NodeInputSchema,
   RouteRuleSchema,
   SummaryPreviewSchema,
@@ -25,7 +26,15 @@ import { sanitizeRelayUrl } from '../nostr/parser.js';
 import { PriceService } from '../pricing/priceService.js';
 import { DailySummaryScheduler, resolveAllowedNodes } from '../scheduler/dailySummary.js';
 import { OrderRepository } from '../storage/orderRepo.js';
+import { ShortLinkRepository } from '../storage/shortLinkRepo.js';
 import { StatsRepository } from '../storage/statsRepo.js';
+import {
+  LinkShortenerService,
+  isValidHttpUrl,
+  normalizeBaseUrl,
+  resolveExternalApiKey,
+  validateShortenerConfig
+} from '../utils/linkShortener.js';
 import { LogEntry, logger, redactSecrets } from '../utils/logger.js';
 import {
   hasTorProxyCredentials,
@@ -87,6 +96,8 @@ export interface WebServerDeps {
   configStore: ConfigStore;
   orderRepo: OrderRepository;
   statsRepo: StatsRepository;
+  shortLinkRepo?: ShortLinkRepository;
+  linkShortener?: LinkShortenerService;
   channels: ChannelRegistry;
   monitor: OrderMonitor;
   priceService: PriceService;
@@ -115,6 +126,8 @@ export class WebServer {
   private readonly port: number;
   private readonly authStore: AuthStore;
   private readonly security: ReturnType<typeof createWebSecurity>;
+  private readonly shortLinkRepo: ShortLinkRepository;
+  private readonly linkShortener: LinkShortenerService;
 
   constructor(private readonly deps: WebServerDeps) {
     this.app = express();
@@ -122,11 +135,23 @@ export class WebServer {
     this.app.set('case sensitive routing', true);
     this.host = deps.host || process.env.WEB_HOST || '127.0.0.1';
     this.port = deps.port || parseInt(process.env.WEB_PORT || '12598', 10);
+    this.shortLinkRepo = deps.shortLinkRepo ?? new ShortLinkRepository(deps.configStore.getDatabase());
+    this.linkShortener =
+      deps.linkShortener ?? new LinkShortenerService(this.shortLinkRepo, deps.torProxy);
     this.authStore = new AuthStore(deps.configStore.getDatabase(), deps.authToken);
     this.security = createWebSecurity({
       port: this.port,
       authStore: this.authStore,
-      allowedHosts: deps.allowedHosts
+      allowedHosts: deps.allowedHosts,
+      getShortLinkHost: () => {
+        const ls = deps.configStore.get().linkShortener;
+        if (ls.mode !== 'builtin' || !ls.builtinBaseUrl) return null;
+        try {
+          return new URL(ls.builtinBaseUrl).host.toLowerCase();
+        } catch {
+          return null;
+        }
+      }
     });
 
     this.setupMiddleware();
@@ -240,6 +265,16 @@ export class WebServer {
         proxyUrl: maskTorProxyUrl(cfg.tor.proxyUrl),
         hasCredentials: hasTorProxyCredentials(cfg.tor.proxyUrl)
       },
+      linkShortener: {
+        mode: cfg.linkShortener.mode,
+        builtinBaseUrl: cfg.linkShortener.builtinBaseUrl,
+        builtinTtlDays: cfg.linkShortener.builtinTtlDays,
+        externalProvider: cfg.linkShortener.externalProvider,
+        externalApiUrl: cfg.linkShortener.externalApiUrl,
+        externalDomain: cfg.linkShortener.externalDomain,
+        hasExternalApiKey: Boolean(cfg.linkShortener.externalApiKey),
+        privacyWarningAccepted: cfg.linkShortener.privacyWarningAccepted
+      },
       channels: {
         whatsapp: cfg.channels.whatsapp,
         telegram: {
@@ -256,6 +291,26 @@ export class WebServer {
   }
 
   private setupRoutes(): void {
+    // Public short-link redirect endpoint (no IP or access logging).
+    // Only resolves codes stored by Mostrifier while built-in mode is enabled.
+    this.app.get('/o/:code', (req: Request, res: Response) => {
+      const cfg = this.deps.configStore.get();
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      if (cfg.linkShortener.mode !== 'builtin') {
+        res.status(404).type('text/plain').send('Not found');
+        return;
+      }
+      const code = String(req.params.code || '');
+      const row = this.shortLinkRepo.resolve(code);
+      if (!row || !isValidHttpUrl(row.target_url)) {
+        res.status(404).type('text/plain').send('Order link expired or not found');
+        return;
+      }
+      res.redirect(302, row.target_url);
+    });
+
     // Health endpoint (used by Docker / Start9 / Umbrel)
     this.app.get('/api/health', (_req: Request, res: Response) => {
       res.json({ status: 'ok', version: APP_VERSION });
@@ -486,6 +541,47 @@ export class WebServer {
           body.channels.telegram.botToken = current.channels.telegram.botToken;
         }
 
+        // Link shortener: schema-validate the candidate, and only carry the saved API key
+        // over while the provider + API URL are unchanged (never forward a saved secret to a
+        // different endpoint). `clearExternalApiKey: true` explicitly removes it.
+        if (body.linkShortener !== undefined) {
+          if (
+            !body.linkShortener ||
+            typeof body.linkShortener !== 'object' ||
+            Array.isArray(body.linkShortener)
+          ) {
+            res.status(400).json({ error: 'linkShortener must be an object' });
+            return;
+          }
+          const lsPatch = body.linkShortener as Partial<AppConfig['linkShortener']> & {
+            clearExternalApiKey?: boolean;
+          };
+          const clearKey = lsPatch.clearExternalApiKey === true;
+          delete lsPatch.clearExternalApiKey;
+          if (typeof lsPatch.builtinBaseUrl === 'string' && lsPatch.builtinBaseUrl.trim()) {
+            lsPatch.builtinBaseUrl = normalizeBaseUrl(lsPatch.builtinBaseUrl);
+          }
+          if (typeof lsPatch.externalApiUrl === 'string' && lsPatch.externalApiUrl.trim()) {
+            lsPatch.externalApiUrl = normalizeBaseUrl(lsPatch.externalApiUrl);
+          }
+          lsPatch.externalApiKey = clearKey
+            ? ''
+            : resolveExternalApiKey(current.linkShortener, lsPatch);
+          const parsedLs = LinkShortenerConfigSchema.safeParse({ ...current.linkShortener, ...lsPatch });
+          if (!parsedLs.success) {
+            res.status(400).json({
+              error: parsedLs.error.issues[0]?.message || 'Invalid link shortener configuration'
+            });
+            return;
+          }
+          const lsErr = validateShortenerConfig(parsedLs.data);
+          if (lsErr) {
+            res.status(400).json({ error: lsErr });
+            return;
+          }
+          body.linkShortener = parsedLs.data;
+        }
+
         // Normalize Tor proxy URL if supplied. If the caller echoed back the masked
         // host:port while saved credentials exist, preserve those credentials.
         if (body.tor?.proxyUrl !== undefined) {
@@ -581,6 +677,53 @@ export class WebServer {
         } finally {
           tempManager?.destroy();
         }
+      })
+    );
+
+    // Test link shortener configuration against a sample Mostro deep link
+    this.app.post(
+      '/api/shortener/test',
+      this.security.expensiveRateLimit,
+      asyncHandler(async (req: Request, res: Response) => {
+        const current = this.deps.configStore.get();
+        const incoming =
+          req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+            ? (req.body as Partial<AppConfig['linkShortener']>)
+            : {};
+        const candidateRaw: Record<string, unknown> = {
+          ...current.linkShortener,
+          ...incoming,
+          externalApiKey: resolveExternalApiKey(current.linkShortener, incoming)
+        };
+        try {
+          if (typeof candidateRaw.builtinBaseUrl === 'string' && candidateRaw.builtinBaseUrl.trim()) {
+            candidateRaw.builtinBaseUrl = normalizeBaseUrl(candidateRaw.builtinBaseUrl);
+          }
+          if (typeof candidateRaw.externalApiUrl === 'string' && candidateRaw.externalApiUrl.trim()) {
+            candidateRaw.externalApiUrl = normalizeBaseUrl(candidateRaw.externalApiUrl);
+          }
+        } catch (err) {
+          res.status(400).json({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Invalid URL'
+          });
+          return;
+        }
+        const parsedCandidate = LinkShortenerConfigSchema.safeParse(candidateRaw);
+        if (!parsedCandidate.success) {
+          res.status(400).json({
+            ok: false,
+            error: parsedCandidate.error.issues[0]?.message || 'Invalid link shortener configuration'
+          });
+          return;
+        }
+        const candidate = parsedCandidate.data;
+        const sampleRef =
+          'mostro:00000000-0000-4000-8000-000000000000?relays=wss://relay.mostro.network&mostro=' +
+          '0'.repeat(64);
+        const sampleLongUrl = `https://mostro.network/app/#/order_link?link=${encodeURIComponent(sampleRef)}`;
+        const result = await this.linkShortener.testConfig(candidate, sampleLongUrl);
+        res.status(result.ok ? 200 : 400).json(result);
       })
     );
 

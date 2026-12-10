@@ -17,6 +17,7 @@ export interface WebSecurityOptions {
   port: number;
   authStore: AuthStore;
   allowedHosts?: string[];
+  getShortLinkHost?: () => string | null;
 }
 
 interface RateLimitOptions {
@@ -389,6 +390,9 @@ export function createWebSecurity(options: WebSecurityOptions): {
   const isLoopbackRemote = (remoteAddress: string | undefined): boolean =>
     remoteAddress === '127.0.0.1' || remoteAddress === '::1' || remoteAddress === '::ffff:127.0.0.1';
 
+  const isPublicShortRedirect = (req: Request): boolean =>
+    (req.method === 'GET' || req.method === 'HEAD') && /^\/o\/[a-zA-Z0-9]{4,32}$/.test(req.path);
+
   const hostGuard: RequestHandler = (req, res, next) => {
     const host = (req.headers.host || '').toLowerCase();
     if (
@@ -399,6 +403,13 @@ export function createWebSecurity(options: WebSecurityOptions): {
     ) {
       next();
       return;
+    }
+    if (isPublicShortRedirect(req)) {
+      const shortLinkHost = options.getShortLinkHost?.()?.toLowerCase() ?? null;
+      if (allowedHosts.has(host) || (shortLinkHost !== null && host === shortLinkHost)) {
+        next();
+        return;
+      }
     }
     if (!allowedHosts.has(host)) {
       res.status(421).json({ error: 'Unrecognized Host header' });
@@ -424,6 +435,11 @@ export function createWebSecurity(options: WebSecurityOptions): {
 
   const authenticate: RequestHandler = asyncHandler(async (req, res, next) => {
     if (req.path === '/api/health' && req.method === 'GET') {
+      next();
+      return;
+    }
+
+    if (isPublicShortRedirect(req)) {
       next();
       return;
     }

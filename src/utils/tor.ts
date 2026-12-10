@@ -229,20 +229,32 @@ export class TorProxyManager {
   }
 
   /**
-   * Performs an HTTP(S) GET request through an explicit Node `http.Agent`
-   * (such as `SocksProxyAgent`). Used for Yadio price fetches and Tor connectivity
-   * checks so requests honor SOCKS5H without ever leaking DNS or falling back
-   * to direct clearnet `fetch()`.
+   * Performs an HTTP(S) request through an explicit Node `http.Agent`
+   * (such as `SocksProxyAgent`). Used for Yadio price fetches, external link
+   * shorteners, and Tor connectivity checks so requests honor SOCKS5H without
+   * ever leaking DNS or falling back to direct clearnet `fetch()`.
    */
   static requestWithAgent(
     urlStr: string,
     agent: http.Agent,
-    options: { headers?: Record<string, string>; timeoutMs?: number; maxBytes?: number } = {}
+    options: {
+      method?: string;
+      headers?: Record<string, string>;
+      body?: string;
+      timeoutMs?: number;
+      maxBytes?: number;
+    } = {}
   ): Promise<{ ok: boolean; status: number; body: string }> {
     const timeoutMs = options.timeoutMs ?? 15_000;
     const maxBytes = options.maxBytes ?? 512 * 1024;
+    const method = (options.method || 'GET').toUpperCase();
     const parsed = new URL(urlStr);
     const transport = parsed.protocol === 'http:' ? http : https;
+    const bodyBuf = options.body !== undefined ? Buffer.from(options.body, 'utf8') : null;
+    const headers: Record<string, string> = { ...(options.headers || {}) };
+    if (bodyBuf !== null && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-length')) {
+      headers['Content-Length'] = String(bodyBuf.length);
+    }
 
     return new Promise((resolve, reject) => {
       let settled = false;
@@ -257,9 +269,9 @@ export class TorProxyManager {
       const req = transport.request(
         parsed,
         {
-          method: 'GET',
+          method,
           agent,
-          headers: options.headers
+          headers
         },
         (res) => {
           const chunks: Buffer[] = [];
@@ -289,6 +301,9 @@ export class TorProxyManager {
       }, timeoutMs);
 
       req.on('error', (err) => done(err));
+      if (bodyBuf !== null) {
+        req.write(bodyBuf);
+      }
       req.end();
     });
   }

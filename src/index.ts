@@ -13,7 +13,9 @@ import { OrderDispatcher } from './routing/dispatcher.js';
 import { DailySummaryScheduler } from './scheduler/dailySummary.js';
 import { AppDatabase } from './storage/db.js';
 import { OrderRepository } from './storage/orderRepo.js';
+import { ShortLinkRepository } from './storage/shortLinkRepo.js';
 import { StatsRepository } from './storage/statsRepo.js';
+import { LinkShortenerService } from './utils/linkShortener.js';
 import { logger } from './utils/logger.js';
 import { TorProxyManager } from './utils/tor.js';
 import { WebServer } from './web/server.js';
@@ -27,9 +29,11 @@ async function main() {
   const configStore = new ConfigStore(database);
   const orderRepo = new OrderRepository(database);
   const statsRepo = new StatsRepository(database);
+  const shortLinkRepo = new ShortLinkRepository(database);
   const initialConfig = configStore.get();
   const torProxy = new TorProxyManager();
   torProxy.configure(initialConfig.tor);
+  const linkShortener = new LinkShortenerService(shortLinkRepo, torProxy);
   const priceService = new PriceService(torProxy);
   const trustedNostrNodes = initialConfig.nodeMonitorMode === 'selected'
     ? [...initialConfig.selectedNodes]
@@ -49,7 +53,15 @@ async function main() {
     ? new MockMostroMonitor(orderRepo, statsRepo)
     : new MostroNostrMonitor(configStore, orderRepo, statsRepo, torProxy);
 
-  const dispatcher = new OrderDispatcher(configStore, orderRepo, statsRepo, channels, priceService);
+  const dispatcher = new OrderDispatcher(
+    configStore,
+    orderRepo,
+    statsRepo,
+    channels,
+    priceService,
+    linkShortener,
+    shortLinkRepo
+  );
   const summaryScheduler = new DailySummaryScheduler(
     configStore,
     orderRepo,
@@ -119,6 +131,8 @@ async function main() {
     configStore,
     orderRepo,
     statsRepo,
+    shortLinkRepo,
+    linkShortener,
     channels,
     monitor,
     priceService,

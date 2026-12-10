@@ -588,6 +588,99 @@
             <button class="btn btn-primary btn-sm" id="save-general-btn">Save General Settings</button>
           </div>
 
+          <div class="card" id="shortener-settings-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Order Link Shortener (Optional)</h2>
+                <p class="card-subtitle">Replace long <code>mostro.network</code> deep links in WhatsApp &amp; Signal messages with short redirect links</p>
+              </div>
+              <span class="chip" id="shortener-status-chip">Disabled</span>
+            </div>
+
+            <div class="list-stack" style="margin-bottom: 14px;">
+              <div class="form-group">
+                <label for="ls-mode">Shortener Mode</label>
+                <select id="ls-mode">
+                  <option value="none">Disabled (send full Mostro deep links)</option>
+                  <option value="builtin">Built-in Redirector (/o/:code on your own domain)</option>
+                  <option value="external">External Shortener API (self-hosted or third-party)</option>
+                </select>
+                <span class="form-hint">You can also use a zero-VPS Cloudflare Worker with <code>Order Deep Link Template</code> above (see <code>deploy/cloudflare-worker/</code>).</span>
+              </div>
+
+              <!-- Built-in Redirector fields -->
+              <div id="ls-builtin-fields" class="list-stack" style="display: none;">
+                <div class="form-grid">
+                  <div class="form-group">
+                    <label for="ls-builtin-base-url">Public Short Domain Base URL</label>
+                    <input type="text" id="ls-builtin-base-url" class="mono" placeholder="https://go.yourdomain.com">
+                    <span class="form-hint">Short links will be emitted as <code>https://go.yourdomain.com/o/&lt;code&gt;</code>.</span>
+                  </div>
+                  <div class="form-group">
+                    <label for="ls-builtin-ttl">Link Expiration (days)</label>
+                    <input type="number" id="ls-builtin-ttl" min="1" max="90" value="7">
+                    <span class="form-hint">Stored locally in SQLite and automatically cleaned up after expiry.</span>
+                  </div>
+                </div>
+                <div class="password-env-notice">
+                  <strong>Reverse proxy setup:</strong> Expose <em>only</em> <code>/o/*</code> on your domain (via Caddy, Nginx, or Cloudflare Tunnel) and keep <code>/</code> and <code>/api/*</code> private. Mostrifier performs <code>302</code> redirects with <code>Referrer-Policy: no-referrer</code> and does not log click IPs. Disable access logs on your reverse proxy as well.
+                </div>
+              </div>
+
+              <!-- External Shortener fields -->
+              <div id="ls-external-fields" class="list-stack" style="display: none;">
+                <div class="password-env-notice">
+                  <strong>Privacy notice:</strong> Any third-party shortener (or its hosting/CDN provider) can observe traders' IP addresses and which P2P Bitcoin order links are clicked. For maximum privacy, self-host Shlink/YOURLS on your own domain or use the Built-in Redirector above. If Tor is enabled for Exchange Rates, outbound shortener API calls also route through Tor.
+                </div>
+
+                <div class="form-grid">
+                  <div class="form-group">
+                    <label for="ls-ext-provider">Provider</label>
+                    <select id="ls-ext-provider">
+                      <option value="shlink">Shlink (Self-hosted — Recommended)</option>
+                      <option value="yourls">YOURLS (Self-hosted)</option>
+                      <option value="custom">Custom HTTP Endpoint (POST JSON { url })</option>
+                      <option value="isgd">is.gd (Public third-party, no domain needed)</option>
+                    </select>
+                  </div>
+                  <div class="form-group" id="ls-ext-api-url-group">
+                    <label for="ls-ext-api-url">Shortener API URL</label>
+                    <input type="text" id="ls-ext-api-url" class="mono" placeholder="https://s.yourdomain.com">
+                    <span class="form-hint" id="ls-ext-api-url-hint">Shlink base URL (Mostrifier calls <code>/rest/v3/short-urls</code>).</span>
+                  </div>
+                </div>
+
+                <div class="form-grid" id="ls-ext-auth-grid">
+                  <div class="form-group">
+                    <label for="ls-ext-api-key">API Key / Token</label>
+                    <input type="password" id="ls-ext-api-key" class="mono" autocomplete="off" placeholder="Paste API key or leave blank to keep saved">
+                    <span class="form-hint" id="ls-ext-api-key-hint">Sent as <code>X-Api-Key</code> (Shlink), <code>signature</code> (YOURLS), or <code>Authorization: Bearer</code> (Custom).</span>
+                  </div>
+                  <div class="form-group" id="ls-ext-domain-group">
+                    <label for="ls-ext-domain">Custom Short Domain (Optional)</label>
+                    <input type="text" id="ls-ext-domain" class="mono" placeholder="go.yourdomain.com">
+                    <span class="form-hint">Optional Shlink multi-domain override.</span>
+                  </div>
+                </div>
+
+                <div class="switch-row">
+                  <span class="switch-label">I understand that an external shortener can see click metadata and order URLs</span>
+                  <label class="switch">
+                    <input type="checkbox" id="ls-privacy-ack">
+                    <span class="slider"></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div id="ls-test-result" class="form-hint" style="margin-bottom: 12px;"></div>
+
+            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+              <button class="btn btn-primary btn-sm" id="save-shortener-btn">Save Link Shortener</button>
+              <button class="btn btn-secondary btn-sm" id="test-shortener-btn">Test Shortener</button>
+            </div>
+          </div>
+
           <div class="card" id="tor-settings-card">
             <div class="card-header">
               <div>

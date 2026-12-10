@@ -472,6 +472,43 @@ function renderConfig() {
   $('set-reconcile').value = cfg.reconcileIntervalMinutes || 5;
   $('set-link-template').value = cfg.orderLinkTemplate || '';
 
+  // Link Shortener
+  const ls = cfg.linkShortener || {
+    mode: 'none',
+    builtinBaseUrl: '',
+    builtinTtlDays: 7,
+    externalProvider: 'shlink',
+    externalApiUrl: '',
+    externalDomain: '',
+    hasExternalApiKey: false,
+    privacyWarningAccepted: false
+  };
+  $('ls-mode').value = ls.mode || 'none';
+  $('ls-builtin-base-url').value = ls.builtinBaseUrl || '';
+  $('ls-builtin-ttl').value = ls.builtinTtlDays || 7;
+  $('ls-ext-provider').value = ls.externalProvider || 'shlink';
+  $('ls-ext-api-url').value = ls.externalApiUrl || '';
+  $('ls-ext-domain').value = ls.externalDomain || '';
+  $('ls-ext-api-key').value = '';
+  $('ls-ext-api-key-hint').textContent = ls.hasExternalApiKey
+    ? 'An API key is saved. Leave empty to keep it.'
+    : 'Sent as X-Api-Key (Shlink), signature (YOURLS), or Authorization: Bearer (Custom).';
+  $('ls-privacy-ack').checked = Boolean(ls.privacyWarningAccepted);
+  toggleShortenerFields();
+  const lsChip = $('shortener-status-chip');
+  if (lsChip) {
+    if (ls.mode === 'builtin') {
+      lsChip.className = 'chip chip-lime';
+      lsChip.textContent = 'Built-in (/o/:code)';
+    } else if (ls.mode === 'external') {
+      lsChip.className = 'chip chip-yellow';
+      lsChip.textContent = `External (${ls.externalProvider})`;
+    } else {
+      lsChip.className = 'chip';
+      lsChip.textContent = 'Disabled';
+    }
+  }
+
   // Daily summary
   const ds = cfg.dailySummary;
   $('ds-enabled').checked = Boolean(ds.enabled);
@@ -578,6 +615,32 @@ function updateSaveButtonsState() {
     $('set-link-template').value.trim() !== (cfg.orderLinkTemplate || '');
   setBtn('save-general-btn', genDirty);
 
+  // Link Shortener
+  const lsCfg = cfg.linkShortener || {
+    mode: 'none',
+    builtinBaseUrl: '',
+    builtinTtlDays: 7,
+    externalProvider: 'shlink',
+    externalApiUrl: '',
+    externalDomain: '',
+    privacyWarningAccepted: false
+  };
+  const lsForm = readLinkShortenerForm();
+  const lsDirty =
+    lsForm.mode !== (lsCfg.mode || 'none') ||
+    lsForm.builtinBaseUrl !== (lsCfg.builtinBaseUrl || '') ||
+    lsForm.builtinTtlDays !== (lsCfg.builtinTtlDays || 7) ||
+    lsForm.externalProvider !== (lsCfg.externalProvider || 'shlink') ||
+    lsForm.externalApiUrl !== (lsCfg.externalApiUrl || '') ||
+    lsForm.externalDomain !== (lsCfg.externalDomain || '') ||
+    Boolean(lsForm.externalApiKey) ||
+    lsForm.privacyWarningAccepted !== Boolean(lsCfg.privacyWarningAccepted);
+  setBtn('save-shortener-btn', lsDirty);
+  const testShortenerBtn = $('test-shortener-btn');
+  if (testShortenerBtn) {
+    testShortenerBtn.disabled = lsForm.mode === 'none';
+  }
+
   // Tor
   const torCfg = cfg.tor || {
     enabled: false,
@@ -608,6 +671,49 @@ function togglePremiumSourceField() {
   if (group) {
     group.style.display = $('ds-sec-premium').checked ? 'flex' : 'none';
   }
+}
+
+function toggleShortenerFields() {
+  const mode = $('ls-mode').value;
+  $('ls-builtin-fields').style.display = mode === 'builtin' ? 'flex' : 'none';
+  $('ls-external-fields').style.display = mode === 'external' ? 'flex' : 'none';
+
+  const provider = $('ls-ext-provider').value;
+  const isIsgd = provider === 'isgd';
+  $('ls-ext-api-url-group').style.display = isIsgd ? 'none' : 'flex';
+  $('ls-ext-auth-grid').style.display = isIsgd ? 'none' : 'grid';
+  $('ls-ext-domain-group').style.display = provider === 'shlink' ? 'flex' : 'none';
+
+  const apiUrlHint = $('ls-ext-api-url-hint');
+  const apiUrlInput = $('ls-ext-api-url');
+  if (provider === 'shlink') {
+    apiUrlInput.placeholder = 'https://s.yourdomain.com';
+    apiUrlHint.textContent = 'Shlink base URL (Mostrifier calls /rest/v3/short-urls).';
+  } else if (provider === 'yourls') {
+    apiUrlInput.placeholder = 'https://s.yourdomain.com/yourls-api.php';
+    apiUrlHint.textContent = 'Full YOURLS API endpoint URL (yourls-api.php).';
+  } else if (provider === 'custom') {
+    apiUrlInput.placeholder = 'https://short.yourdomain.com/api/shorten';
+    apiUrlHint.textContent = 'Endpoint receiving POST JSON { "url": "..." } and returning { "shortUrl": "..." } or plain-text URL.';
+  }
+}
+
+function readLinkShortenerForm() {
+  const ttl = Math.min(90, Math.max(1, parseInt($('ls-builtin-ttl').value, 10) || 7));
+  const payload = {
+    mode: $('ls-mode').value,
+    builtinBaseUrl: $('ls-builtin-base-url').value.trim(),
+    builtinTtlDays: ttl,
+    externalProvider: $('ls-ext-provider').value,
+    externalApiUrl: $('ls-ext-api-url').value.trim(),
+    externalDomain: $('ls-ext-domain').value.trim(),
+    privacyWarningAccepted: $('ls-privacy-ack').checked
+  };
+  const key = $('ls-ext-api-key').value.trim();
+  if (key) {
+    payload.externalApiKey = key;
+  }
+  return payload;
 }
 
 function renderRoutes() {
@@ -1108,6 +1214,14 @@ function bindEvents() {
     'ds-random-msgs',
     'set-reconcile',
     'set-link-template',
+    'ls-mode',
+    'ls-builtin-base-url',
+    'ls-builtin-ttl',
+    'ls-ext-provider',
+    'ls-ext-api-url',
+    'ls-ext-api-key',
+    'ls-ext-domain',
+    'ls-privacy-ack',
     'tor-enabled',
     'tor-proxy-url',
     'tor-route-nostr',
@@ -1305,6 +1419,51 @@ function bindEvents() {
     const reconcileIntervalMinutes = Math.max(1, parseInt($('set-reconcile').value, 10) || 5);
     const orderLinkTemplate = $('set-link-template').value.trim();
     saveConfigPatch({ reconcileIntervalMinutes, orderLinkTemplate }, 'General settings saved');
+  });
+
+  // Order Link Shortener
+  $('ls-mode').addEventListener('change', () => {
+    toggleShortenerFields();
+    updateSaveButtonsState();
+  });
+  $('ls-ext-provider').addEventListener('change', () => {
+    toggleShortenerFields();
+    updateSaveButtonsState();
+  });
+
+  $('save-shortener-btn').addEventListener('click', async () => {
+    const linkShortener = readLinkShortenerForm();
+    const ok = await saveConfigPatch({ linkShortener }, 'Link shortener settings saved');
+    if (ok) {
+      $('ls-ext-api-key').value = '';
+      updateSaveButtonsState();
+    }
+  });
+
+  $('test-shortener-btn').addEventListener('click', async () => {
+    const btn = $('test-shortener-btn');
+    const out = $('ls-test-result');
+    btn.disabled = true;
+    btn.textContent = 'Testing...';
+    out.textContent = 'Testing shortener configuration...';
+    out.style.color = '';
+    try {
+      const payload = readLinkShortenerForm();
+      const res = await api('/api/shortener/test', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+      });
+      out.textContent = `Success (${res.latencyMs}ms): ${res.shortUrl}`;
+      out.style.color = 'var(--lime)';
+      toast('Link shortener verified');
+    } catch (err) {
+      out.textContent = `Shortener test failed: ${err.message}`;
+      out.style.color = 'var(--sell)';
+      toast(err.message, true);
+    } finally {
+      btn.disabled = $('ls-mode').value === 'none';
+      btn.textContent = 'Test Shortener';
+    }
   });
 
   // Tor Outbound Proxy

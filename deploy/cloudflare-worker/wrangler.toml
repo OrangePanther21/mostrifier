@@ -1,0 +1,18 @@
+name = "mostro-order-redirect"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[observability]
+enabled = false
+
+[vars]
+# Replace with your Mostro node's 64-character hex pubkey (used for /o/<orderId>)
+DEFAULT_MOSTRO_PUBKEY = "REPLACE_WITH_YOUR_64_CHAR_HEX_NODE_PUBKEY"
+# Comma-separated wss:// relays advertised by your Mostro node
+MOSTRO_RELAYS = "wss://relay.mostro.network"
+MOSTRO_APP_BASE = "https://mostro.network/app/#/order_link"
+
+# Optional: bind to your custom domain / route
+# routes = [
+#   { pattern = "go.yourdomain.com/o/*", zone_name = "yourdomain.com" }
+# ]

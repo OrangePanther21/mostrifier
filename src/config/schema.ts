@@ -148,6 +148,53 @@ export const TorConfigSchema = z.object({
 });
 export type TorConfig = z.infer<typeof TorConfigSchema>;
 
+export const LinkShortenerModeSchema = z.enum(['none', 'builtin', 'external']);
+export type LinkShortenerMode = z.infer<typeof LinkShortenerModeSchema>;
+
+export const ExternalShortenerProviderSchema = z.enum(['isgd', 'shlink', 'yourls', 'custom']);
+export type ExternalShortenerProvider = z.infer<typeof ExternalShortenerProviderSchema>;
+
+const HttpUrlNoCredentialsSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine(
+    (value) => {
+      if (value === '') return true;
+      try {
+        const parsed = new URL(value);
+        return (
+          (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+          Boolean(parsed.hostname) &&
+          !parsed.username &&
+          !parsed.password
+        );
+      } catch {
+        return false;
+      }
+    },
+    { message: 'URL must be a valid http:// or https:// URL without credentials' }
+  );
+
+export const LinkShortenerConfigSchema = z.object({
+  mode: LinkShortenerModeSchema.default('none'),
+  /** Public base URL exposing Mostrifier's `/o/:code` redirect endpoint (e.g. https://go.yourdomain.com) */
+  builtinBaseUrl: HttpUrlNoCredentialsSchema.default(''),
+  /** Expiration for built-in short codes in days (1–90) */
+  builtinTtlDays: z.number().int().min(1).max(90).default(7),
+  /** External shortener provider (only used when mode === 'external') */
+  externalProvider: ExternalShortenerProviderSchema.default('shlink'),
+  /** API URL for Shlink / YOURLS / custom shortener (unused for isgd) */
+  externalApiUrl: HttpUrlNoCredentialsSchema.default(''),
+  /** Optional API key / signature token (Shlink X-Api-Key, YOURLS signature, or custom Bearer token) */
+  externalApiKey: z.string().max(512).default(''),
+  /** Optional Shlink custom short domain */
+  externalDomain: z.string().trim().max(255).default(''),
+  /** Explicit acknowledgement that third-party shorteners can observe trader IPs & clicked orders */
+  privacyWarningAccepted: z.boolean().default(false)
+});
+export type LinkShortenerConfig = z.infer<typeof LinkShortenerConfigSchema>;
+
 export const NodeMonitorModeSchema = z.enum(['all', 'selected']);
 export type NodeMonitorMode = z.infer<typeof NodeMonitorModeSchema>;
 
@@ -204,6 +251,16 @@ export const AppConfigSchema = z.object({
     routePrices: true,
     routeTelegram: true,
     routeWhatsApp: false
+  }),
+  linkShortener: LinkShortenerConfigSchema.default({
+    mode: 'none',
+    builtinBaseUrl: '',
+    builtinTtlDays: 7,
+    externalProvider: 'shlink',
+    externalApiUrl: '',
+    externalApiKey: '',
+    externalDomain: '',
+    privacyWarningAccepted: false
   }),
   dailySummary: DailySummaryConfigSchema.default({
     enabled: false,

@@ -68,7 +68,7 @@ describe('Web Server API Integration', () => {
     expect(health.status).toBe('ok');
     expect(health.version).toMatch(/^\d+\.\d+\.\d+/);
     expect(health.relaysConnected).toBeUndefined();
-    expect(db.getSchemaVersion()).toBe(4);
+    expect(db.getSchemaVersion()).toBe(5);
 
     const nodes = await (await apiFetch('/api/nodes')).json();
     expect(nodes.length).toBeGreaterThanOrEqual(2);

@@ -1,10 +1,12 @@
 import { ChannelRegistry } from '../channels/registry.js';
 import { ConfigStore } from '../config/store.js';
-import { formatOrderMessage } from '../formatting/orderFormatter.js';
+import { buildOrderUrl, formatOrderMessage } from '../formatting/orderFormatter.js';
 import { MostroOrder } from '../nostr/types.js';
 import { PriceService } from '../pricing/priceService.js';
 import { MAX_DELETE_ATTEMPTS, OrderRepository, SentMessageRow } from '../storage/orderRepo.js';
+import { ShortLinkRepository } from '../storage/shortLinkRepo.js';
 import { StatsRepository } from '../storage/statsRepo.js';
+import { LinkShortenerService } from '../utils/linkShortener.js';
 import { matchRoutesForOrder } from './router.js';
 import { logger } from '../utils/logger.js';
 
@@ -39,7 +41,9 @@ export class OrderDispatcher {
     private readonly orderRepo: OrderRepository,
     private readonly statsRepo: StatsRepository,
     private readonly channels: ChannelRegistry,
-    private readonly priceService: PriceService
+    private readonly priceService: PriceService,
+    private readonly linkShortener?: LinkShortenerService,
+    private readonly shortLinkRepo?: ShortLinkRepository
   ) {}
 
   startRetryLoop(): void {
@@ -230,6 +234,29 @@ export class OrderDispatcher {
 
     const node = this.orderRepo.getNode(order.nodePubkey);
     const nodeHealthPercent = this.statsRepo.getNodeHealthPercent(order.nodePubkey);
+    const linkRelays = node?.relays && node.relays.length > 0 ? node.relays : currentCfg.relays;
+    const shortenedByTemplate = new Map<string, Promise<string | null>>();
+
+    // Telegram only exposes the order link as an inline button (never as visible text),
+    // so shortening it gains nothing and would needlessly involve a third-party shortener.
+    const resolveOrderUrl = (
+      template: string | undefined,
+      shorten: boolean
+    ): Promise<string | null> => {
+      const key = `${shorten ? 's' : 'r'}|${template || ''}`;
+      const existing = shortenedByTemplate.get(key);
+      if (existing) return existing;
+      const promise = (async () => {
+        const rawUrl = buildOrderUrl(template, order, linkRelays);
+        if (!rawUrl) return null;
+        if (!shorten || !this.linkShortener || currentCfg.linkShortener.mode === 'none') {
+          return rawUrl;
+        }
+        return this.linkShortener.shorten(rawUrl, order.orderKey, currentCfg.linkShortener);
+      })();
+      shortenedByTemplate.set(key, promise);
+      return promise;
+    };
 
     // Different routes can send in parallel; all work for this order is serialized.
     await Promise.allSettled(
@@ -243,13 +270,17 @@ export class OrderDispatcher {
           return;
         }
 
+        const effectiveTemplate = route.orderLinkTemplate || currentCfg.orderLinkTemplate;
+        const resolvedOrderUrl = await resolveOrderUrl(effectiveTemplate, route.channel !== 'telegram');
+
         const formatted = formatOrderMessage({
           order,
           language: route.language,
           node,
           nodeHealthPercent,
           btcPrice: resolvedBtcPrice,
-          orderLinkTemplate: route.orderLinkTemplate || currentCfg.orderLinkTemplate,
+          orderLinkTemplate: effectiveTemplate,
+          orderUrlOverride: resolvedOrderUrl,
           relays: currentCfg.relays
         });
 
@@ -430,6 +461,7 @@ export class OrderDispatcher {
   private runRetentionCleanup(): void {
     try {
       this.orderRepo.runRetentionCleanup({ selectedNodes: this.configStore.get().selectedNodes });
+      this.shortLinkRepo?.cleanupExpired();
     } catch (err) {
       log.warn('Local retention cleanup failed', { error: String(err) });
     }
