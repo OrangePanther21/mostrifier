@@ -10,7 +10,7 @@ enabled = false
 DEFAULT_MOSTRO_PUBKEY = "REPLACE_WITH_YOUR_64_CHAR_HEX_NODE_PUBKEY"
 # Comma-separated wss:// relays advertised by your Mostro node
 MOSTRO_RELAYS = "wss://relay.mostro.network"
-MOSTRO_APP_BASE = "https://mostro.network/app/#/order_link"
+MOSTRO_APP_BASE = "https://app.mostro.network/#/order_link"
 
 # Optional: bind to your custom domain / route
 # routes = [

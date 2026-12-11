@@ -1,6 +1,6 @@
 # Cloudflare Worker Mostro Order Link Redirector
 
-A stateless, zero-database redirector that turns long `mostro.network/app/#/order_link?link=...` URLs into short links on your own domain without exposing your VPS IP or running any extra server infrastructure.
+A stateless, zero-database redirector that turns long `app.mostro.network/#/order_link?link=...` URLs into short links on your own domain without exposing your VPS IP or running any extra server infrastructure.
 
 ## Privacy Notice
 

@@ -724,7 +724,7 @@ export class WebServer {
         const sampleRef =
           'mostro:00000000-0000-4000-8000-000000000000?relays=wss://relay.mostro.network&mostro=' +
           '0'.repeat(64);
-        const sampleLongUrl = `https://mostro.network/app/#/order_link?link=${encodeURIComponent(sampleRef)}`;
+        const sampleLongUrl = `https://app.mostro.network/#/order_link?link=${encodeURIComponent(sampleRef)}`;
         const result = await this.linkShortener.testConfig(candidate, sampleLongUrl);
         res.status(result.ok ? 200 : 400).json(result);
       })

@@ -11,7 +11,7 @@
  *     -> https://go.yourdomain.com/o/<64-hex-pubkey>/<uuid>
  *
  * Privacy:
- *   - Redirects ONLY to https://mostro.network/app/#/order_link?link=mostro%3A...
+ *   - Redirects ONLY to https://app.mostro.network/#/order_link?link=mostro%3A...
  *     (cannot be abused as an open redirector).
  *   - Sets `Referrer-Policy: no-referrer`, `Cache-Control: no-store`, and
  *     `X-Robots-Tag: noindex, nofollow`.
@@ -56,7 +56,7 @@ export default {
 
     const relaysParam = rawRelays.length > 0 ? rawRelays.join(',') : 'wss://relay.mostro.network';
     const mostroUri = `mostro:${orderId}?relays=${relaysParam}&mostro=${nodePubkey}`;
-    const appBase = (env.MOSTRO_APP_BASE || 'https://mostro.network/app/#/order_link').replace(/\?+$/, '');
+    const appBase = (env.MOSTRO_APP_BASE || 'https://app.mostro.network/#/order_link').replace(/\?+$/, '');
     const destination = `${appBase}?link=${encodeURIComponent(mostroUri)}`;
 
     return new Response(null, {

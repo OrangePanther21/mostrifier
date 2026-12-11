@@ -203,7 +203,7 @@ export const AppConfigSchema = z.object({
   botEnabled: z.boolean().default(false),
   reconcileIntervalMinutes: z.number().int().min(1).max(120).default(5),
   orderLinkTemplate: OrderLinkTemplateSchema.default(
-    'https://mostro.network/app/#/order_link?link={mostroLink}'
+    'https://app.mostro.network/#/order_link?link={mostroLink}'
   ),
   relays: z
     .array(z.string().trim().min(1).max(2048))

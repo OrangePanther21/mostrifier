@@ -77,7 +77,7 @@ describe('Link Shortener', () => {
     const db = new AppDatabase(':memory:');
     try {
       const repo = new ShortLinkRepository(db);
-      const longUrl = 'https://mostro.network/app/#/order_link?link=mostro%3Aabc';
+      const longUrl = 'https://app.mostro.network/#/order_link?link=mostro%3Aabc';
       const now = 1_700_000_000_000;
 
       const first = repo.getOrCreate('node:ord1', longUrl, 60_000, now);
@@ -152,7 +152,7 @@ describe('Link Shortener', () => {
     try {
       const repo = new ShortLinkRepository(db);
       const service = new LinkShortenerService(repo);
-      const longUrl = 'https://mostro.network/app/#/order_link?link=mostro%3Aorder-123';
+      const longUrl = 'https://app.mostro.network/#/order_link?link=mostro%3Aorder-123';
 
       // Built-in mode
       const builtinCfg = LinkShortenerConfigSchema.parse({
@@ -258,7 +258,7 @@ describe('Link Shortener', () => {
       expect(match).not.toBeNull();
       const code = match![1];
       const resolved = shortLinkRepo.resolve(code);
-      expect(resolved?.target_url).toContain('https://mostro.network/app/#/order_link?link=');
+      expect(resolved?.target_url).toContain('https://app.mostro.network/#/order_link?link=');
     } finally {
       db.close();
     }
@@ -296,7 +296,7 @@ describe('Link Shortener', () => {
     try {
       const repo = new ShortLinkRepository(db);
       const service = new LinkShortenerService(repo);
-      const longUrl = 'https://mostro.network/app/#/order_link?link=mostro%3Aorder-1';
+      const longUrl = 'https://app.mostro.network/#/order_link?link=mostro%3Aorder-1';
 
       vi.spyOn(repo, 'getOrCreate').mockImplementation(() => {
         throw new Error('database is locked');
@@ -372,7 +372,7 @@ describe('Link Shortener', () => {
       await dispatcher.handleOrderEvent(makeOrder());
       expect(tg.sent).toHaveLength(1);
       expect(shortenSpy).not.toHaveBeenCalled();
-      expect(tg.sent[0].button?.url).toContain('https://mostro.network/app/#/order_link?link=');
+      expect(tg.sent[0].button?.url).toContain('https://app.mostro.network/#/order_link?link=');
     } finally {
       db.close();
     }
@@ -542,7 +542,7 @@ describe('Link Shortener', () => {
       // Unauthenticated GET /o/:code with short domain Host redirects 302
       const redirect = await rawHttpGet(`/o/${code}`, 'go.example.com');
       expect(redirect.status).toBe(302);
-      expect(redirect.headers.location).toContain('https://mostro.network/app/#/order_link?link=');
+      expect(redirect.headers.location).toContain('https://app.mostro.network/#/order_link?link=');
       expect(redirect.headers['referrer-policy']).toBe('no-referrer');
       expect(redirect.headers['cache-control']).toBe('no-store');
 

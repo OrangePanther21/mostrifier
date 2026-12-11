@@ -161,7 +161,7 @@ export function buildMostroReference(
   return `mostro:${safeOrderId}?relays=${relayParam}&mostro=${encodeURIComponent(order.nodePubkey)}`;
 }
 
-export const DEFAULT_ORDER_LINK_TEMPLATE = 'https://mostro.network/app/#/order_link?link={mostroLink}';
+export const DEFAULT_ORDER_LINK_TEMPLATE = 'https://app.mostro.network/#/order_link?link={mostroLink}';
 
 export function buildOrderUrl(
   template: string | undefined,
@@ -174,7 +174,7 @@ export function buildOrderUrl(
   const mostroRef = buildMostroReference(order, relays);
   const encodedRef = encodeURIComponent(mostroRef);
 
-  // If user configured a bare base URL like `https://mostro.network/app/#/order_link`
+  // If user configured a bare base URL like `https://app.mostro.network/#/order_link`
   // with no placeholders, append `?link=<encodedRef>` automatically (matching Pregonero).
   if (!raw.includes('{')) {
     const sep = raw.includes('?') ? '&' : '?';

@@ -100,7 +100,7 @@ export class ConfigStore extends EventEmitter {
       botEnabled: process.env.BOT_ENABLED === 'true',
       reconcileIntervalMinutes: Number.isFinite(reconcileMinutes) ? Math.max(1, reconcileMinutes) : 5,
       orderLinkTemplate:
-        process.env.ORDER_LINK_TEMPLATE || 'https://mostro.network/app/#/order_link?link={mostroLink}',
+        process.env.ORDER_LINK_TEMPLATE || 'https://app.mostro.network/#/order_link?link={mostroLink}',
       relays: relaysEnv && relaysEnv.length > 0 ? relaysEnv : undefined,
       allowLocalRelays: process.env.ALLOW_LOCAL_RELAYS === 'true',
       nodeMonitorMode: 'selected',

@@ -33,12 +33,12 @@ describe('Formatters (Order & Daily Summary)', () => {
   it('builds valid Mostro web app deep links using source tag or fallback relays', () => {
     const relays = ['wss://relay.mostro.network', 'wss://nos.lol'];
     const url = buildOrderUrl(
-      'https://mostro.network/app/#/order_link?link={mostroLink}',
+      'https://app.mostro.network/#/order_link?link={mostroLink}',
       sampleOrder,
       relays
     );
     expect(url).toBe(
-      `https://mostro.network/app/#/order_link?link=${encodeURIComponent(
+      `https://app.mostro.network/#/order_link?link=${encodeURIComponent(
         `mostro:abc-123?relays=wss://relay.mostro.network,wss://nos.lol&mostro=${'a'.repeat(64)}`
       )}`
     );
@@ -50,22 +50,22 @@ describe('Formatters (Order & Daily Summary)', () => {
     expect(isValidMostroSource(`mostro:abc-123?mostro=${'b'.repeat(64)}`, sampleOrder)).toBe(false);
 
     const withSource = buildOrderUrl(
-      'https://mostro.network/app/#/order_link?link={mostroLink}',
+      'https://app.mostro.network/#/order_link?link={mostroLink}',
       { ...sampleOrder, source: validSource },
       relays
     );
     expect(withSource).toBe(
-      `https://mostro.network/app/#/order_link?link=${encodeURIComponent(validSource)}`
+      `https://app.mostro.network/#/order_link?link=${encodeURIComponent(validSource)}`
     );
 
     // Bare base URL without placeholders auto-appends ?link=
-    expect(buildOrderUrl('https://mostro.network/app/#/order_link', sampleOrder, relays)).toBe(url);
+    expect(buildOrderUrl('https://app.mostro.network/#/order_link', sampleOrder, relays)).toBe(url);
     expect(buildOrderUrl('', sampleOrder)).toBeNull();
 
     // Prevents query/fragment injection via orderId, relays, or source tag
     const injectedOrder = { ...sampleOrder, orderId: 'victim?mostro=evil#frag' };
     const builtInjected = buildOrderUrl(
-      'https://mostro.network/app/#/order_link?link={mostroLink}',
+      'https://app.mostro.network/#/order_link?link={mostroLink}',
       injectedOrder,
       ['wss://relay.example.com?mostro=evil&x=1', 'wss://good.relay']
     );
@@ -93,7 +93,7 @@ describe('Formatters (Order & Daily Summary)', () => {
       order: sampleOrder,
       language: 'EN',
       btcPrice: 100000,
-      orderLinkTemplate: 'https://mostro.network/app/#/order_link/{orderId}'
+      orderLinkTemplate: 'https://app.mostro.network/#/order_link/{orderId}'
     });
 
     expect(en.whatsappText).toContain('*🟢 BUY Order (Kmbalache)*');
