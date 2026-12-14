@@ -68,6 +68,14 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
     return nextKey !== this.activeProxyKey;
   }
 
+  private hasSavedSession(): boolean {
+    try {
+      return fs.existsSync(path.join(this.authDir, 'creds.json'));
+    } catch {
+      return false;
+    }
+  }
+
   getStatus(): ChannelStatus {
     return {
       id: this.id,
@@ -75,6 +83,7 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
       enabled: this.enabled,
       state: this.state,
       detail: this.detail,
+      hasSavedSession: this.hasSavedSession(),
       qrDataUrl: this.qrDataUrl,
       accountInfo: this.accountInfo
     };
@@ -138,10 +147,15 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
       const sock = this.sock;
       this.sock = null;
       if (sock) {
-        try {
-          await sock.logout();
-        } catch {
-          // Ignore if already logged out.
+        if (this.state === 'connected') {
+          try {
+            await Promise.race([
+              sock.logout(),
+              new Promise<void>((resolve) => setTimeout(resolve, 4000))
+            ]);
+          } catch {
+            // Ignore if already logged out or unreachable.
+          }
         }
         try {
           sock.end(undefined);
@@ -352,7 +366,9 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
       message?: string;
     };
     const statusCode = errObj?.output?.statusCode;
-    const reasonMsg = errObj?.output?.payload?.message || errObj?.message || '';
+    // @hapi/boom masks 5xx errors behind output.payload.message = "An internal server error occurred";
+    // prefer errObj.message so the real Baileys reason (e.g. "Stream Errored (...)") is preserved.
+    const reasonMsg = redactSecrets(errObj?.message || errObj?.output?.payload?.message || '');
     const loggedOut = statusCode === DisconnectReason.loggedOut;
     const restartRequired = statusCode === DisconnectReason.restartRequired;
 

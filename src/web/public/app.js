@@ -367,7 +367,11 @@ function renderChannelCards(channels) {
 
     const waLogoutBtn = $('wa-logout-btn');
     if (waLogoutBtn) {
-      const showWaUnlink = wa.state === 'connected' || Boolean(wa.accountInfo?.id);
+      const showWaUnlink =
+        wa.state === 'connected' ||
+        Boolean(wa.accountInfo?.id) ||
+        Boolean(wa.hasSavedSession) ||
+        (wa.enabled && (wa.state === 'disconnected' || wa.state === 'error'));
       waLogoutBtn.style.display = showWaUnlink ? '' : 'none';
     }
   }

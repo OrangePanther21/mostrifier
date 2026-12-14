@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BaileysWhatsAppChannel } from '../src/channels/whatsapp/baileysChannel.js';
 import { RouteRule } from '../src/config/schema.js';
+import { logger } from '../src/utils/logger.js';
 
 const tempDirs: string[] = [];
 const channels: BaileysWhatsAppChannel[] = [];
@@ -63,5 +64,68 @@ describe('WhatsApp session generation safety', () => {
     expect(sock.sendMessage.mock.calls[1][1]).toEqual({
       delete: { id: 'late-message', remoteJid: 'group@g.us' }
     });
+  });
+
+  it('reports hasSavedSession based on creds.json and clears auth on logout without hanging', async () => {
+    const authDir = path.join(process.cwd(), 'tests', `.tmp-whatsapp-${Date.now()}-${Math.random()}`);
+    tempDirs.push(authDir);
+    const channel = new BaileysWhatsAppChannel(authDir);
+    channels.push(channel);
+
+    expect(channel.getStatus().hasSavedSession).toBe(false);
+
+    fs.writeFileSync(path.join(authDir, 'creds.json'), '{}', { mode: 0o600 });
+    expect(channel.getStatus().hasSavedSession).toBe(true);
+
+    const sock = {
+      logout: vi.fn(() => new Promise(() => {})),
+      end: vi.fn()
+    };
+    (channel as unknown as { state: string; sock: unknown }).state = 'disconnected';
+    (channel as unknown as { sock: unknown }).sock = sock;
+
+    await channel.logout();
+
+    expect(sock.logout).not.toHaveBeenCalled();
+    expect(sock.end).toHaveBeenCalledTimes(1);
+    expect(channel.getStatus().hasSavedSession).toBe(false);
+  });
+
+  it('logs the real Boom error message instead of masked 500 payload text', async () => {
+    const authDir = path.join(process.cwd(), 'tests', `.tmp-whatsapp-${Date.now()}-${Math.random()}`);
+    tempDirs.push(authDir);
+    const channel = new BaileysWhatsAppChannel(authDir);
+    channels.push(channel);
+
+    const sock = { end: vi.fn() };
+    (channel as unknown as { enabled: boolean; state: string; sock: unknown; generation: number }).enabled = true;
+    (channel as unknown as { state: string }).state = 'connecting';
+    (channel as unknown as { sock: unknown }).sock = sock;
+    (channel as unknown as { generation: number }).generation = 1;
+
+    const entries: string[] = [];
+    const onLog = (entry: { message: string }) => entries.push(entry.message);
+    logger.on('log', onLog);
+    try {
+      const boomLike = {
+        message: 'Stream Errored (restart required or bad session)',
+        output: {
+          statusCode: 500,
+          payload: { message: 'An internal server error occurred' }
+        }
+      };
+      await (channel as unknown as {
+        handleConnectionUpdate: (gen: number, s: unknown, u: unknown) => Promise<void>;
+      }).handleConnectionUpdate(1, sock, {
+        connection: 'close',
+        lastDisconnect: { error: boomLike, date: new Date() }
+      });
+
+      const logged = entries.join('\n');
+      expect(logged).toContain('Stream Errored (restart required or bad session)');
+      expect(logged).not.toContain('An internal server error occurred');
+    } finally {
+      logger.off('log', onLog);
+    }
   });
 });

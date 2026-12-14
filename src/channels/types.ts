@@ -15,6 +15,7 @@ export interface ChannelStatus {
   enabled: boolean;
   state: ChannelConnectionState;
   detail?: string;
+  hasSavedSession?: boolean;
   qrDataUrl?: string | null;
   accountInfo?: {
     id?: string;
