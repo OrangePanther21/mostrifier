@@ -128,4 +128,61 @@ describe('WhatsApp session generation safety', () => {
       logger.off('log', onLog);
     }
   });
+
+  it('includes image width and height when sending WhatsApp image attachments', async () => {
+    const authDir = path.join(process.cwd(), 'tests', `.tmp-whatsapp-${Date.now()}-${Math.random()}`);
+    tempDirs.push(authDir);
+    const channel = new BaileysWhatsAppChannel(authDir);
+    channels.push(channel);
+
+    const sock = {
+      sendMessage: vi.fn().mockResolvedValue({ key: { id: 'img-1', remoteJid: 'group@g.us' } })
+    };
+    (channel as unknown as {
+      enabled: boolean;
+      state: string;
+      sock: unknown;
+      generation: number;
+    }).enabled = true;
+    (channel as unknown as { state: string }).state = 'connected';
+    (channel as unknown as { sock: unknown }).sock = sock;
+    (channel as unknown as { generation: number }).generation = 1;
+
+    const route: RouteRule = {
+      id: 'route-1',
+      name: 'Test',
+      enabled: true,
+      channel: 'whatsapp',
+      whatsappTarget: { kind: 'group', groupJid: 'group@g.us' },
+      currencies: [],
+      nodes: [],
+      side: 'all',
+      language: 'EN',
+      deleteInactive: true,
+      dailySummary: false
+    };
+
+    const pngHeader = Buffer.alloc(24);
+    pngHeader.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    pngHeader.write('IHDR', 12, 'ascii');
+    pngHeader.writeUInt32BE(900, 16);
+    pngHeader.writeUInt32BE(1125, 20);
+
+    await channel.send(route, {
+      text: 'Weekly summary',
+      image: {
+        buffer: pngHeader,
+        mimeType: 'image/png',
+        filename: 'report.png'
+      }
+    });
+
+    expect(sock.sendMessage).toHaveBeenCalledWith('group@g.us', {
+      image: pngHeader,
+      mimetype: 'image/png',
+      caption: 'Weekly summary',
+      width: 900,
+      height: 1125
+    });
+  });
 });

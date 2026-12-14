@@ -28,6 +28,22 @@ import {
 
 const log = logger.child('whatsapp');
 
+function readPngDimensions(buffer: Buffer): { width: number; height: number } | null {
+  if (
+    buffer.length >= 24 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer.toString('ascii', 12, 16) === 'IHDR'
+  ) {
+    const width = buffer.readUInt32BE(16);
+    const height = buffer.readUInt32BE(20);
+    if (width > 0 && height > 0) return { width, height };
+  }
+  return null;
+}
+
 export interface WhatsAppGroupInfo {
   jid: string;
   name: string;
@@ -500,13 +516,23 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
     if (!this.isReady() || this.sock !== sock) {
       throw new Error('WhatsApp connection changed before sending');
     }
-    const sent = payload.image
-      ? await sock.sendMessage(jid, {
-          image: payload.image.buffer,
-          mimetype: payload.image.mimeType,
-          caption: payload.text
-        })
-      : await sock.sendMessage(jid, { text: payload.text });
+    let sent;
+    if (payload.image) {
+      const parsedDims =
+        payload.image.width && payload.image.height
+          ? { width: payload.image.width, height: payload.image.height }
+          : payload.image.mimeType === 'image/png'
+            ? readPngDimensions(payload.image.buffer)
+            : null;
+      sent = await sock.sendMessage(jid, {
+        image: payload.image.buffer,
+        mimetype: payload.image.mimeType,
+        caption: payload.text,
+        ...(parsedDims ? { width: parsedDims.width, height: parsedDims.height } : {})
+      });
+    } else {
+      sent = await sock.sendMessage(jid, { text: payload.text });
+    }
     if (!sent || !sent.key || !sent.key.id) {
       throw new Error('WhatsApp send returned without a message key');
     }

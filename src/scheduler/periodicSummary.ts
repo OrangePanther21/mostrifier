@@ -251,7 +251,9 @@ export class PeriodicSummaryScheduler {
             image: {
               buffer: rendered.buffer,
               mimeType: 'image/png',
-              filename: `mostro-${window.periodKey.toLowerCase()}.png`
+              filename: `mostro-${window.periodKey.toLowerCase()}.png`,
+              width: rendered.width,
+              height: rendered.height
             }
           };
         } catch (err) {

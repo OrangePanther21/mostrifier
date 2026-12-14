@@ -28,6 +28,8 @@ export interface ChannelImageAttachment {
   buffer: Buffer;
   mimeType: 'image/png' | 'image/jpeg';
   filename: string;
+  width?: number;
+  height?: number;
 }
 
 export interface ChannelMessagePayload {
