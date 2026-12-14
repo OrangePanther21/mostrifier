@@ -20,7 +20,8 @@ import { ConfigStore } from '../src/config/store.js';
 import {
   INFOGRAPHIC_HEIGHT,
   INFOGRAPHIC_WIDTH,
-  renderPeriodicInfographicPng
+  renderPeriodicInfographicPng,
+  sanitizeInfographicText
 } from '../src/formatting/infographicRenderer.js';
 import {
   buildSamplePeriodStats,
@@ -318,6 +319,47 @@ describe('Infographic PNG-8 renderer & text formatter', () => {
     expect(formatted.whatsappText).toContain('Mostro Paraguay');
     expect(formatted.captionText.length).toBeLessThanOrEqual(1024);
     expect(formatted.captionHtml.length).toBeLessThanOrEqual(1024);
+  });
+
+  it('strips unsupported emojis/flags from PNG text, frames default icon with padding, and supports light theme', () => {
+    expect(sanitizeInfographicText('Mostro Paraguay 🇵🇾 ⚡')).toBe('Mostro Paraguay');
+    expect(sanitizeInfographicText('Stack ₿ 🚀 today')).toBe('Stack BTC today');
+    expect(sanitizeInfographicText('🚀⚡🇵🇾')).toBe('');
+
+    const loader = new IconLoader();
+    const defaultIcon = loader.getDefaultIconDataUrl();
+    const win = getCompletedPeriodWindow('monthly', 'UTC', 'EN', new Date('2026-12-14T15:00:00Z'));
+    const stats = buildSamplePeriodStats(win, ['USD', 'EUR']);
+
+    const lightConfig = {
+      ...DEFAULT_PERIODIC_SUMMARY_CONFIG,
+      branding: {
+        ...DEFAULT_PERIODIC_SUMMARY_CONFIG.branding,
+        title: 'Mostro Paraguay 🇵🇾 ⚡',
+        theme: 'light' as const
+      }
+    };
+
+    const rendered = renderPeriodicInfographicPng({
+      window: win,
+      stats,
+      periodicConfig: lightConfig,
+      language: 'EN',
+      iconDataUrl: defaultIcon,
+      iconSource: 'default'
+    });
+
+    expect(detectSupportedImageMime(rendered.buffer)).toBe('image/png');
+    expect(rendered.bytes).toBeLessThan(120 * 1024);
+    expect(rendered.svg).toContain('fill="#F4F6F4"');
+    expect(rendered.svg).toContain('>Mostro Paraguay<');
+    expect(rendered.svg).not.toContain('🇵🇾');
+    expect(rendered.svg).not.toContain('⚡');
+    expect(rendered.svg).not.toContain('▲');
+    expect(rendered.svg).not.toContain('▼');
+    expect(rendered.svg).toContain('↑ +');
+    // Default mascot icon gets padded meet framing inside the circle
+    expect(rendered.svg).toContain('width="48" height="48" preserveAspectRatio="xMidYMid meet"');
   });
 });
 

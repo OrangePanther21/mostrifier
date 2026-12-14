@@ -79,6 +79,9 @@ export type PeriodicSummaryNodeScope = z.infer<typeof PeriodicSummaryNodeScopeSc
 export const PeriodicSummaryIconModeSchema = z.enum(['auto', 'custom', 'default', 'none']);
 export type PeriodicSummaryIconMode = z.infer<typeof PeriodicSummaryIconModeSchema>;
 
+export const PeriodicSummaryThemeSchema = z.enum(['dark', 'light']);
+export type PeriodicSummaryTheme = z.infer<typeof PeriodicSummaryThemeSchema>;
+
 export const PeriodicSummaryPremiumStatSchema = z.enum(['median', 'average']);
 export type PeriodicSummaryPremiumStat = z.infer<typeof PeriodicSummaryPremiumStatSchema>;
 
@@ -171,7 +174,8 @@ export const PeriodicSummaryBrandingSchema = z.object({
   title: z.string().trim().max(80).default(''),
   subtitle: z.string().trim().max(120).default(''),
   footer: z.string().trim().max(120).default('Powered by Mostrifier'),
-  iconMode: PeriodicSummaryIconModeSchema.default('auto')
+  iconMode: PeriodicSummaryIconModeSchema.default('auto'),
+  theme: PeriodicSummaryThemeSchema.default('dark')
 });
 export type PeriodicSummaryBranding = z.infer<typeof PeriodicSummaryBrandingSchema>;
 
@@ -194,7 +198,8 @@ export const DEFAULT_PERIODIC_SUMMARY_CONFIG = {
     title: '',
     subtitle: '',
     footer: 'Powered by Mostrifier',
-    iconMode: 'auto' as const
+    iconMode: 'auto' as const,
+    theme: 'dark' as const
   },
   metrics: {
     totalVolume: true,

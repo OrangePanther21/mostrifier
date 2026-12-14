@@ -151,7 +151,7 @@ export function formatPremiumSigned(val: number): string {
 }
 
 export function formatDeltaSigned(val: number): string {
-  const arrow = val >= 0 ? '▲' : '▼';
+  const arrow = val >= 0 ? '↑' : '↓';
   const sign = val >= 0 ? '+' : '';
   return `${arrow} ${sign}${val.toFixed(1)}%`;
 }

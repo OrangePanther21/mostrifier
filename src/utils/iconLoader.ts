@@ -23,6 +23,13 @@ const REMOTE_CACHE_MAX = 64;
 
 export type SupportedIconMime = 'image/png' | 'image/jpeg';
 
+export type ResolvedBrandingIconSource = 'custom' | 'remote' | 'default';
+
+export interface ResolvedBrandingIcon {
+  dataUrl: string;
+  source: ResolvedBrandingIconSource;
+}
+
 export function detectSupportedImageMime(buffer: Buffer): SupportedIconMime | null {
   if (buffer.length >= 8) {
     // PNG magic bytes: 89 50 4E 47 0D 0A 1A 0A
@@ -426,26 +433,31 @@ export class IconLoader {
     mode: PeriodicSummaryIconMode;
     nodePictureUrl?: string;
     skipRemoteFetch?: boolean;
-  }): Promise<string | null> {
+  }): Promise<ResolvedBrandingIcon | null> {
     if (options.mode === 'none') return null;
 
     if (options.mode === 'default') {
-      return this.getDefaultIconDataUrl();
+      const dataUrl = this.getDefaultIconDataUrl();
+      return dataUrl ? { dataUrl, source: 'default' } : null;
     }
 
     if (options.mode === 'custom') {
-      return this.getCustomIconDataUrl() || this.getDefaultIconDataUrl();
+      const custom = this.getCustomIconDataUrl();
+      if (custom) return { dataUrl: custom, source: 'custom' };
+      const fallback = this.getDefaultIconDataUrl();
+      return fallback ? { dataUrl: fallback, source: 'default' } : null;
     }
 
     // 'auto': custom upload -> node kind:0 picture -> bundled default icon
     const custom = this.getCustomIconDataUrl();
-    if (custom) return custom;
+    if (custom) return { dataUrl: custom, source: 'custom' };
 
     if (options.nodePictureUrl && !options.skipRemoteFetch) {
       const remote = await this.fetchRemoteIconDataUrl(options.nodePictureUrl);
-      if (remote) return remote;
+      if (remote) return { dataUrl: remote, source: 'remote' };
     }
 
-    return this.getDefaultIconDataUrl();
+    const fallback = this.getDefaultIconDataUrl();
+    return fallback ? { dataUrl: fallback, source: 'default' } : null;
   }
 }

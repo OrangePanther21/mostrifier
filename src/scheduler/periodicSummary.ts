@@ -232,7 +232,7 @@ export class PeriodicSummaryScheduler {
 
       if (effectiveFormat === 'infographic') {
         try {
-          const iconDataUrl = await this.iconLoader.resolveBrandingIcon({
+          const resolvedIcon = await this.iconLoader.resolveBrandingIcon({
             mode: ps.branding.iconMode,
             nodePictureUrl: singleNode?.picture
           });
@@ -242,7 +242,8 @@ export class PeriodicSummaryScheduler {
             periodicConfig: ps,
             language: route.language,
             singleNode,
-            iconDataUrl
+            iconDataUrl: resolvedIcon?.dataUrl ?? null,
+            iconSource: resolvedIcon?.source
           });
           payload = {
             text: formatted.captionText,

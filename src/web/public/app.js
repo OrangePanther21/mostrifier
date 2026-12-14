@@ -584,6 +584,7 @@ function renderConfig() {
   $('ps-brand-title').value = psBranding.title || '';
   $('ps-brand-subtitle').value = psBranding.subtitle || '';
   $('ps-brand-footer').value = psBranding.footer !== undefined ? psBranding.footer : 'Powered by Mostrifier';
+  $('ps-brand-theme').value = psBranding.theme === 'light' ? 'light' : 'dark';
   $('ps-icon-mode').value = psBranding.iconMode || 'auto';
   updatePeriodicIconControls(Boolean(ps.hasCustomIcon));
 
@@ -704,6 +705,7 @@ function updateSaveButtonsState() {
     psForm.branding.title !== (ps.branding?.title || '').trim() ||
     psForm.branding.subtitle !== (ps.branding?.subtitle || '').trim() ||
     psForm.branding.footer !== (ps.branding?.footer !== undefined ? ps.branding.footer : 'Powered by Mostrifier').trim() ||
+    psForm.branding.theme !== (ps.branding?.theme === 'light' ? 'light' : 'dark') ||
     psForm.branding.iconMode !== (ps.branding?.iconMode || 'auto') ||
     Object.keys(psForm.metrics).some((k) => psForm.metrics[k] !== Boolean(ps.metrics?.[k])) ||
     psForm.closingMode !== (ps.closingMode || 'none') ||
@@ -1276,10 +1278,16 @@ function populatePeriodicNodeSelect(selectedPubkey) {
 function updatePeriodicIconControls(hasCustomIcon) {
   const removeBtn = $('ps-icon-remove-btn');
   const statusChip = $('ps-icon-status');
+  const dropTitle = $('ps-icon-dropzone-title');
   if (removeBtn) removeBtn.style.display = hasCustomIcon ? 'inline-flex' : 'none';
   if (statusChip) {
     statusChip.className = hasCustomIcon ? 'chip chip-lime' : 'chip';
     statusChip.textContent = hasCustomIcon ? 'Custom Icon Uploaded' : 'No Custom Icon';
+  }
+  if (dropTitle) {
+    dropTitle.textContent = hasCustomIcon
+      ? 'Drop a new PNG or JPEG to replace, or click to browse'
+      : 'Drop PNG or JPEG here, or click to browse';
   }
 }
 
@@ -1311,6 +1319,7 @@ function readPeriodicSummaryForm() {
       title: $('ps-brand-title').value.trim(),
       subtitle: $('ps-brand-subtitle').value.trim(),
       footer: $('ps-brand-footer').value.trim(),
+      theme: $('ps-brand-theme').value === 'light' ? 'light' : 'dark',
       iconMode: $('ps-icon-mode').value || 'auto'
     },
     metrics: {
@@ -1714,7 +1723,7 @@ function bindEvents() {
   // Periodic summary
   [
     'ps-weekly', 'ps-monthly', 'ps-quarterly', 'ps-time', 'ps-timezone', 'ps-format',
-    'ps-max-currencies', 'ps-node-scope', 'ps-specific-node', 'ps-icon-mode',
+    'ps-max-currencies', 'ps-node-scope', 'ps-specific-node', 'ps-brand-theme', 'ps-icon-mode',
     'ps-m-volume', 'ps-m-trades', 'ps-m-avg-size', 'ps-m-med-size', 'ps-m-per-day',
     'ps-m-premium', 'ps-m-completion', 'ps-m-fill', 'ps-m-comparison', 'ps-m-chart',
     'ps-m-split', 'ps-m-health', 'ps-m-alltime', 'ps-premium-stat', 'ps-closing-mode',
@@ -1762,17 +1771,21 @@ function bindEvents() {
     link.remove();
   });
 
-  $('ps-icon-upload-btn').addEventListener('click', async () => {
-    const fileInput = $('ps-icon-file');
-    const file = fileInput.files?.[0];
-    if (!file) {
-      toast('Select a PNG or JPEG file first', true);
+  const iconDropzone = $('ps-icon-dropzone');
+  const iconFileInput = $('ps-icon-file');
+
+  const uploadPeriodicIconFile = (file) => {
+    if (!file) return;
+    const validType = file.type === 'image/png' || file.type === 'image/jpeg' || /\.(png|jpe?g)$/i.test(file.name || '');
+    if (!validType) {
+      toast('Please choose a PNG or JPEG image', true);
       return;
     }
     if (file.size > 256 * 1024) {
       toast('Icon file must be 256 KB or smaller', true);
       return;
     }
+    iconDropzone.classList.add('is-uploading');
     const reader = new FileReader();
     reader.onload = async () => {
       try {
@@ -1780,16 +1793,59 @@ function bindEvents() {
           method: 'POST',
           body: JSON.stringify({ dataUrl: String(reader.result || '') })
         });
-        fileInput.value = '';
+        iconFileInput.value = '';
         if (state.config?.periodicSummary) state.config.periodicSummary.hasCustomIcon = true;
         updatePeriodicIconControls(true);
         toast(res.message);
         refreshPeriodicPreview();
       } catch (err) {
         toast(err.message, true);
+      } finally {
+        iconDropzone.classList.remove('is-uploading');
       }
     };
+    reader.onerror = () => {
+      iconDropzone.classList.remove('is-uploading');
+      toast('Failed to read selected image file', true);
+    };
     reader.readAsDataURL(file);
+  };
+
+  iconDropzone.addEventListener('click', () => {
+    iconFileInput.click();
+  });
+  iconDropzone.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      iconFileInput.click();
+    }
+  });
+  iconFileInput.addEventListener('change', () => {
+    const file = iconFileInput.files?.[0];
+    if (file) uploadPeriodicIconFile(file);
+  });
+  ['dragenter', 'dragover'].forEach((evtName) => {
+    iconDropzone.addEventListener(evtName, (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      iconDropzone.classList.add('is-dragover');
+    });
+  });
+  ['dragleave', 'dragend'].forEach((evtName) => {
+    iconDropzone.addEventListener(evtName, (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!iconDropzone.contains(ev.relatedTarget)) {
+        iconDropzone.classList.remove('is-dragover');
+      }
+    });
+  });
+  iconDropzone.addEventListener('drop', (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    iconDropzone.classList.remove('is-dragover');
+    const file = ev.dataTransfer?.files?.[0];
+    if (file) uploadPeriodicIconFile(file);
   });
 
   $('ps-icon-remove-btn').addEventListener('click', async () => {

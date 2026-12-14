@@ -1090,7 +1090,7 @@ export class WebServer {
           let imageWidth = 0;
           let imageHeight = 0;
           if (periodicConfig.format === 'infographic') {
-            const iconDataUrl = await this.iconLoader.resolveBrandingIcon({
+            const resolvedIcon = await this.iconLoader.resolveBrandingIcon({
               mode: periodicConfig.branding.iconMode,
               nodePictureUrl: singleNode?.picture
             });
@@ -1100,7 +1100,8 @@ export class WebServer {
               periodicConfig,
               language,
               singleNode,
-              iconDataUrl
+              iconDataUrl: resolvedIcon?.dataUrl ?? null,
+              iconSource: resolvedIcon?.source
             });
             imageDataUrl = `data:image/png;base64,${rendered.buffer.toString('base64')}`;
             imageBytes = rendered.bytes;

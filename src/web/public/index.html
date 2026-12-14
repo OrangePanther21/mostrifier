@@ -646,6 +646,13 @@
                       <input type="text" id="ps-brand-footer" maxlength="120" placeholder="Powered by Mostrifier">
                     </div>
                     <div class="form-group">
+                      <label for="ps-brand-theme">Infographic Theme</label>
+                      <select id="ps-brand-theme">
+                        <option value="dark">Dark (Mostro Dark)</option>
+                        <option value="light">Light (Mostro Light)</option>
+                      </select>
+                    </div>
+                    <div class="form-group">
                       <label for="ps-icon-mode">Node Icon</label>
                       <select id="ps-icon-mode">
                         <option value="auto">Auto (Custom → Node Nostr Picture → Default)</option>
@@ -657,12 +664,20 @@
                   </div>
 
                   <div class="form-group">
-                    <label>Custom Icon Upload (PNG/JPEG, max 256 KB)</label>
-                    <div class="icon-upload-row">
-                      <input type="file" id="ps-icon-file" accept="image/png,image/jpeg" style="max-width: 240px;">
-                      <button class="btn btn-secondary btn-sm" id="ps-icon-upload-btn" type="button">Upload Icon</button>
-                      <button class="btn btn-danger btn-sm" id="ps-icon-remove-btn" type="button" style="display: none;">Remove Custom Icon</button>
-                      <span class="chip" id="ps-icon-status">Using Auto</span>
+                    <div class="icon-upload-header">
+                      <label for="ps-icon-file">Custom Icon Upload (PNG/JPEG, max 256 KB)</label>
+                      <div class="icon-upload-actions">
+                        <span class="chip" id="ps-icon-status">No Custom Icon</span>
+                        <button class="btn btn-danger btn-sm" id="ps-icon-remove-btn" type="button" style="display: none;">Remove</button>
+                      </div>
+                    </div>
+                    <div class="icon-dropzone" id="ps-icon-dropzone" tabindex="0" role="button" aria-label="Upload custom branding icon">
+                      <input type="file" id="ps-icon-file" accept="image/png,image/jpeg" hidden>
+                      <div class="icon-dropzone-icon" aria-hidden="true">↑</div>
+                      <div class="icon-dropzone-text">
+                        <strong id="ps-icon-dropzone-title">Drop PNG or JPEG here, or click to browse</strong>
+                        <span>Uploads immediately · Square images work best (max 256 KB)</span>
+                      </div>
                     </div>
                   </div>
 

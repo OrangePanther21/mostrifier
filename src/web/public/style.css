@@ -1,6 +1,7 @@
 /* Mostrifier — Aligned with Mostro App (OrderBookPalette + DrawerPalette) & mostro.network */
 
 :root {
+  color-scheme: dark;
   /* Dark Theme (Default — Official Mostro Dark Palette) */
   --bg: #12161F;
   --bg-elevated: #181E2C;
@@ -51,6 +52,7 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --bg: #F4F6F4;
   --bg-elevated: #FBFCFA;
   --surface: #FFFFFF;
@@ -595,6 +597,26 @@ textarea {
   font-family: var(--font-ui);
   font-size: 0.9rem;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+input[type="time"]::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.85;
+}
+
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 4.25L6 7.75L9.5 4.25' stroke='%23A6B0C2' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 12px 12px;
+  cursor: pointer;
+}
+
+[data-theme="light"] select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 4.25L6 7.75L9.5 4.25' stroke='%234A5364' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 input:focus,
@@ -1358,9 +1380,80 @@ tr:last-child td {
   flex-wrap: wrap;
 }
 
-.icon-upload-row {
+.icon-upload-header {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.icon-upload-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.icon-dropzone {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 18px;
+  border: 1.5px dashed var(--border-highlight);
+  border-radius: 12px;
+  background: var(--inset);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.12s ease;
+}
+
+.icon-dropzone:hover,
+.icon-dropzone:focus-visible {
+  outline: none;
+  border-color: var(--lime);
+  background: var(--lime-tint);
+}
+
+.icon-dropzone.is-dragover {
+  border-color: var(--lime);
+  border-style: solid;
+  background: var(--lime-tint);
+  transform: scale(0.995);
+}
+
+.icon-dropzone.is-uploading {
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.icon-dropzone-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--lime-text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 18px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.icon-dropzone-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.icon-dropzone-text strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.icon-dropzone-text span {
+  font-size: 12px;
+  color: var(--text-secondary);
 }
