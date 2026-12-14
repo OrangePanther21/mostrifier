@@ -23,16 +23,24 @@ export interface ChannelStatus {
   };
 }
 
+export interface ChannelImageAttachment {
+  buffer: Buffer;
+  mimeType: 'image/png' | 'image/jpeg';
+  filename: string;
+}
+
 export interface ChannelMessagePayload {
-  /** Plain/WhatsApp markdown text */
+  /** Plain/WhatsApp markdown text (used as caption when `image` is attached) */
   text: string;
-  /** Optional rich HTML text (used by Telegram) */
+  /** Optional rich HTML text (used by Telegram; used as caption when `image` is attached) */
   html?: string;
   /** Optional inline CTA button (used by Telegram) */
   button?: {
     label: string;
     url: string;
   };
+  /** Optional image attachment (e.g. periodic summary infographic PNG) */
+  image?: ChannelImageAttachment;
 }
 
 export interface SentMessageReceipt {

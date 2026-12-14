@@ -14,20 +14,33 @@ import {
   DEFAULT_CURRENCIES,
   LinkShortenerConfigSchema,
   NodeInputSchema,
+  PeriodicSummaryIconUploadSchema,
+  PeriodicSummaryPreviewSchema,
+  PeriodicSummaryTestSchema,
   RouteRuleSchema,
   SummaryPreviewSchema,
   SummaryTestSchema
 } from '../config/schema.js';
 import { ConfigStore, normalizePubkey, pubkeyToNpub } from '../config/store.js';
 import { DEFAULT_RANDOM_CLOSING_MESSAGES } from '../formatting/closingMessages.js';
+import { renderPeriodicInfographicPng } from '../formatting/infographicRenderer.js';
+import {
+  buildSamplePeriodStats,
+  formatPeriodicSummary,
+  resolvePeriodicAllowedNodes,
+  resolveScopedSingleNode
+} from '../formatting/periodicSummaryFormatter.js';
 import { formatDailySummary } from '../formatting/summaryFormatter.js';
 import { OrderMonitor } from '../nostr/types.js';
 import { sanitizeRelayUrl } from '../nostr/parser.js';
 import { PriceService } from '../pricing/priceService.js';
 import { DailySummaryScheduler, resolveAllowedNodes } from '../scheduler/dailySummary.js';
+import { PeriodicSummaryScheduler } from '../scheduler/periodicSummary.js';
+import { getCompletedPeriodWindow } from '../scheduler/periodWindows.js';
 import { OrderRepository } from '../storage/orderRepo.js';
 import { ShortLinkRepository } from '../storage/shortLinkRepo.js';
 import { StatsRepository } from '../storage/statsRepo.js';
+import { IconLoader } from '../utils/iconLoader.js';
 import {
   LinkShortenerService,
   isValidHttpUrl,
@@ -103,6 +116,8 @@ export interface WebServerDeps {
   monitor: OrderMonitor;
   priceService: PriceService;
   summaryScheduler: DailySummaryScheduler;
+  periodicSummaryScheduler?: PeriodicSummaryScheduler;
+  iconLoader?: IconLoader;
   torProxy?: TorProxyManager;
   host?: string;
   port?: number;
@@ -129,6 +144,8 @@ export class WebServer {
   private readonly security: ReturnType<typeof createWebSecurity>;
   private readonly shortLinkRepo: ShortLinkRepository;
   private readonly linkShortener: LinkShortenerService;
+  private readonly iconLoader: IconLoader;
+  private readonly periodicSummaryScheduler: PeriodicSummaryScheduler;
 
   constructor(private readonly deps: WebServerDeps) {
     this.app = express();
@@ -139,6 +156,16 @@ export class WebServer {
     this.shortLinkRepo = deps.shortLinkRepo ?? new ShortLinkRepository(deps.configStore.getDatabase());
     this.linkShortener =
       deps.linkShortener ?? new LinkShortenerService(this.shortLinkRepo, deps.torProxy);
+    this.iconLoader = deps.iconLoader ?? new IconLoader({ torProxy: deps.torProxy });
+    this.periodicSummaryScheduler =
+      deps.periodicSummaryScheduler ??
+      new PeriodicSummaryScheduler(
+        deps.configStore,
+        deps.orderRepo,
+        deps.statsRepo,
+        deps.channels,
+        this.iconLoader
+      );
     this.authStore = new AuthStore(deps.configStore.getDatabase(), deps.authToken);
     this.security = createWebSecurity({
       port: this.port,
@@ -187,6 +214,7 @@ export class WebServer {
       }
       next();
     });
+    this.app.use('/api/periodic-summary/icon', express.json({ limit: '512kb' }));
     this.app.use(express.json({ limit: '128kb' }));
     const publicDir = path.join(__dirname, 'public');
     this.app.use(express.static(publicDir));
@@ -287,6 +315,10 @@ export class WebServer {
           apiUrl: cfg.channels.signal.apiUrl,
           phoneNumber: cfg.channels.signal.phoneNumber
         }
+      },
+      periodicSummary: {
+        ...cfg.periodicSummary,
+        hasCustomIcon: this.iconLoader.hasCustomIcon()
       }
     };
   }
@@ -987,6 +1019,178 @@ export class WebServer {
           message: `Daily summary sent to ${result.sent} route(s)`
         });
       })
+    );
+
+    // Periodic summary preview, test send, and custom branding icon upload/delete
+    this.app.post(
+      '/api/periodic-summary/preview',
+      this.security.expensiveRateLimit,
+      asyncHandler(async (req, res) => {
+        try {
+          const body = PeriodicSummaryPreviewSchema.parse(req.body || {});
+          const cfg = this.deps.configStore.get();
+          const draft = body.periodicSummary;
+          const periodicConfig = {
+            ...cfg.periodicSummary,
+            ...(draft || {}),
+            periods: {
+              ...cfg.periodicSummary.periods,
+              ...(draft?.periods || {})
+            },
+            branding: {
+              ...cfg.periodicSummary.branding,
+              ...(draft?.branding || {})
+            },
+            metrics: {
+              ...cfg.periodicSummary.metrics,
+              ...(draft?.metrics || {})
+            }
+          };
+          if (periodicConfig.specificNode) {
+            const norm = normalizePubkey(periodicConfig.specificNode);
+            if (norm) periodicConfig.specificNode = norm;
+          }
+
+          const language = body.language || 'EN';
+          const route = body.routeId ? cfg.routes.find((r) => r.id === body.routeId) : undefined;
+          const allowedNodes = resolvePeriodicAllowedNodes(cfg, periodicConfig, route);
+          const nodesByPubkey = new Map(this.deps.orderRepo.listNodes().map((n) => [n.pubkey, n]));
+          const singleNode = resolveScopedSingleNode(allowedNodes, nodesByPubkey);
+
+          const window = getCompletedPeriodWindow(body.period, periodicConfig.timezone, language);
+          const activeRouteWithCurrencies =
+            route && route.currencies.length > 0
+              ? route
+              : cfg.routes.find((r) => r.enabled && r.currencies.length > 0);
+          const currencies =
+            route && route.currencies.length > 0 ? route.currencies : undefined;
+
+          const stats = body.useSampleData
+            ? buildSamplePeriodStats(window, activeRouteWithCurrencies?.currencies || ['PYG', 'USD'])
+            : this.deps.statsRepo.getPeriodStats({
+                startMs: window.startMs,
+                endMs: window.endMs,
+                prevStartMs: window.prevStartMs,
+                prevEndMs: window.prevEndMs,
+                chartBuckets: window.chartBuckets,
+                allowedNodes,
+                currencies
+              });
+
+          const formatted = formatPeriodicSummary({
+            window,
+            stats,
+            periodicConfig,
+            language,
+            singleNode
+          });
+
+          let imageDataUrl: string | null = null;
+          let imageBytes = 0;
+          let imageWidth = 0;
+          let imageHeight = 0;
+          if (periodicConfig.format === 'infographic') {
+            const iconDataUrl = await this.iconLoader.resolveBrandingIcon({
+              mode: periodicConfig.branding.iconMode,
+              nodePictureUrl: singleNode?.picture
+            });
+            const rendered = renderPeriodicInfographicPng({
+              window,
+              stats,
+              periodicConfig,
+              language,
+              singleNode,
+              iconDataUrl
+            });
+            imageDataUrl = `data:image/png;base64,${rendered.buffer.toString('base64')}`;
+            imageBytes = rendered.bytes;
+            imageWidth = rendered.width;
+            imageHeight = rendered.height;
+          }
+
+          res.json({
+            period: body.period,
+            periodKey: window.periodKey,
+            format: periodicConfig.format,
+            hasCustomIcon: this.iconLoader.hasCustomIcon(),
+            settledTrades: stats.settled.totalTrades,
+            whatsappText: formatted.whatsappText,
+            telegramHtml: formatted.telegramHtml,
+            captionText: formatted.captionText,
+            captionHtml: formatted.captionHtml,
+            imageDataUrl,
+            imageBytes,
+            imageWidth,
+            imageHeight
+          });
+        } catch (err) {
+          const message = err instanceof z.ZodError ? 'Invalid periodic summary preview input' : String(err);
+          res.status(400).json({ error: message });
+        }
+      })
+    );
+
+    this.app.post(
+      '/api/periodic-summary/test',
+      this.security.expensiveRateLimit,
+      asyncHandler(async (req, res) => {
+        try {
+          const body = PeriodicSummaryTestSchema.parse(req.body || {});
+          const result = await this.periodicSummaryScheduler.sendPeriodNow({
+            period: body.period,
+            routeId: body.routeId,
+            useSampleData: body.useSampleData
+          });
+          if (result.sent === 0 && result.errors.length > 0) {
+            res.status(400).json({ error: result.errors.join('; ') });
+            return;
+          }
+          res.json({
+            success: true,
+            sent: result.sent,
+            skipped: result.skipped,
+            errors: result.errors,
+            message: `${body.period[0].toUpperCase()}${body.period.slice(1)} summary sent to ${result.sent} route(s)`
+          });
+        } catch (err) {
+          const message = err instanceof z.ZodError ? 'Invalid periodic summary test input' : String(err);
+          res.status(400).json({ error: message });
+        }
+      })
+    );
+
+    this.app.post(
+      '/api/periodic-summary/icon',
+      this.security.expensiveRateLimit,
+      (req: Request, res: Response) => {
+        try {
+          const body = PeriodicSummaryIconUploadSchema.parse(req.body || {});
+          const saved = this.iconLoader.saveCustomIconFromDataUrl(body.dataUrl);
+          res.json({
+            success: true,
+            hasCustomIcon: true,
+            mimeType: saved.mimeType,
+            bytes: saved.bytes,
+            message: `Custom branding icon saved (${Math.round(saved.bytes / 1024)} KB)`
+          });
+        } catch (err) {
+          const message = err instanceof z.ZodError ? 'Invalid icon payload' : err instanceof Error ? err.message : String(err);
+          res.status(400).json({ error: message });
+        }
+      }
+    );
+
+    this.app.delete(
+      '/api/periodic-summary/icon',
+      this.security.expensiveRateLimit,
+      (_req: Request, res: Response) => {
+        this.iconLoader.deleteCustomIcon();
+        res.json({
+          success: true,
+          hasCustomIcon: false,
+          message: 'Custom branding icon removed'
+        });
+      }
     );
 
     // Maintenance endpoints

@@ -11,10 +11,12 @@ import { ExchangeRatesPayload, MostroOrder, OrderMonitor } from './nostr/types.j
 import { PriceService } from './pricing/priceService.js';
 import { OrderDispatcher } from './routing/dispatcher.js';
 import { DailySummaryScheduler } from './scheduler/dailySummary.js';
+import { PeriodicSummaryScheduler } from './scheduler/periodicSummary.js';
 import { AppDatabase } from './storage/db.js';
 import { OrderRepository } from './storage/orderRepo.js';
 import { ShortLinkRepository } from './storage/shortLinkRepo.js';
 import { StatsRepository } from './storage/statsRepo.js';
+import { IconLoader } from './utils/iconLoader.js';
 import { LinkShortenerService } from './utils/linkShortener.js';
 import { logger } from './utils/logger.js';
 import { TorProxyManager } from './utils/tor.js';
@@ -62,12 +64,20 @@ async function main() {
     linkShortener,
     shortLinkRepo
   );
+  const iconLoader = new IconLoader({ torProxy });
   const summaryScheduler = new DailySummaryScheduler(
     configStore,
     orderRepo,
     statsRepo,
     channels,
     priceService
+  );
+  const periodicSummaryScheduler = new PeriodicSummaryScheduler(
+    configStore,
+    orderRepo,
+    statsRepo,
+    channels,
+    iconLoader
   );
 
   // Wire monitor events
@@ -117,6 +127,7 @@ async function main() {
         }
       }
       summaryScheduler.start();
+      periodicSummaryScheduler.start();
 
       if (next.botEnabled && !prev.botEnabled) {
         await monitor.reconcileNow();
@@ -137,16 +148,19 @@ async function main() {
     monitor,
     priceService,
     summaryScheduler,
+    periodicSummaryScheduler,
+    iconLoader,
     torProxy
   });
   await webServer.start();
 
-  // Start channels, Nostr monitor, retry loop, and daily summary scheduler
+  // Start channels, Nostr monitor, retry loop, and summary schedulers
   await channels.syncWithConfig(configStore.get());
   channels.startRecoveryLoop();
   await monitor.start();
   dispatcher.startRetryLoop();
   summaryScheduler.start();
+  periodicSummaryScheduler.start();
 
   log.info('Mostrifier initialized and running');
 
@@ -156,13 +170,15 @@ async function main() {
     shuttingDown = true;
     log.info(`Received ${signal}, shutting down gracefully...`);
     summaryScheduler.stop();
+    periodicSummaryScheduler.stop();
     dispatcher.stopRetryLoop();
     await Promise.all([webServer.stop(), monitor.stop()]);
-    const [dispatcherDrained, summaryDrained] = await Promise.all([
+    const [dispatcherDrained, summaryDrained, periodicDrained] = await Promise.all([
       dispatcher.drain(),
-      summaryScheduler.drain()
+      summaryScheduler.drain(),
+      periodicSummaryScheduler.drain()
     ]);
-    if (!dispatcherDrained || !summaryDrained) {
+    if (!dispatcherDrained || !summaryDrained || !periodicDrained) {
       log.warn('Shutdown continued with timed-out background work');
     }
     await channels.stopAll();

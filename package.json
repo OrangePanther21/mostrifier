@@ -6,7 +6,7 @@
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc && npm run copy-assets",
-    "copy-assets": "node -e \"const fs=require('fs'); fs.cpSync('src/web/public', 'dist/web/public', { recursive: true });\"",
+    "copy-assets": "node -e \"const fs=require('fs'); fs.cpSync('src/web/public', 'dist/web/public', { recursive: true }); fs.cpSync('src/formatting/fonts', 'dist/formatting/fonts', { recursive: true });\"",
     "start": "node dist/index.js",
     "dev": "tsx watch src/index.ts",
     "typecheck": "tsc --noEmit",
@@ -31,6 +31,7 @@
     "node": ">=24.0.0"
   },
   "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
     "@whiskeysockets/baileys": "^7.0.0",
     "better-sqlite3": "^11.8.1",
     "dotenv": "^16.4.7",
@@ -41,6 +42,7 @@
     "qrcode": "^1.5.4",
     "qrcode-terminal": "^0.12.0",
     "socks-proxy-agent": "^10.1.0",
+    "upng-js": "^2.1.0",
     "ws": "^8.18.1",
     "zod": "^4.6.7"
   },

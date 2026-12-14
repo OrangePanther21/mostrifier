@@ -11,7 +11,11 @@ const state = {
   sse: null,
   pollTimer: null,
   authSetupRequired: false,
-  canChangePassword: false
+  canChangePassword: false,
+  activeSummarySubtab: 'daily',
+  lastPeriodicPreviewDataUrl: null,
+  lastPeriodicPeriodKey: 'report',
+  periodicPreviewTimer: null
 };
 
 const $ = (id) => document.getElementById(id);
@@ -221,7 +225,7 @@ const TAB_TITLES = {
   channels: 'Notification Channels',
   routes: 'Routes & Alerts',
   nodes: 'Mostro Nodes & Relays',
-  summary: 'Daily Summary',
+  summary: 'Summaries',
   settings: 'Settings & Maintenance'
 };
 
@@ -236,9 +240,25 @@ function initNavigation() {
       $('page-title').textContent = TAB_TITLES[tab] || tab;
       $('sidebar').classList.remove('open');
 
-      if (tab === 'summary') refreshSummaryPreview();
+      if (tab === 'summary') {
+        if (state.activeSummarySubtab === 'periodic') refreshPeriodicPreview();
+        else refreshSummaryPreview();
+      }
       if (tab === 'nodes') loadNodes();
       if (tab === 'overview') loadOrders();
+    });
+  });
+
+  document.querySelectorAll('[data-summary-subtab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sub = btn.dataset.summarySubtab;
+      state.activeSummarySubtab = sub;
+      document.querySelectorAll('[data-summary-subtab]').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.subtab-panel').forEach((p) => p.classList.remove('active'));
+      btn.classList.add('active');
+      $(`summary-subtab-${sub}`).classList.add('active');
+      if (sub === 'periodic') refreshPeriodicPreview();
+      else refreshSummaryPreview();
     });
   });
 
@@ -539,6 +559,59 @@ function renderConfig() {
   toggleClosingFields();
   togglePremiumSourceField();
 
+  // Periodic summary
+  const ps = cfg.periodicSummary || {};
+  const psPeriods = ps.periods || {};
+  const psBranding = ps.branding || {};
+  const psMetrics = ps.metrics || {};
+  $('ps-weekly').checked = Boolean(psPeriods.weekly);
+  $('ps-monthly').checked = Boolean(psPeriods.monthly);
+  $('ps-quarterly').checked = Boolean(psPeriods.quarterly);
+  $('ps-time').value = ps.time || '10:00';
+  const psTzSelect = $('ps-timezone');
+  const psSavedTz = ps.timezone || ds.timezone || 'UTC';
+  if (!Array.from(psTzSelect.options).some((o) => o.value === psSavedTz)) {
+    const opt = document.createElement('option');
+    opt.value = psSavedTz;
+    opt.textContent = psSavedTz;
+    psTzSelect.appendChild(opt);
+  }
+  psTzSelect.value = psSavedTz;
+  $('ps-format').value = ps.format || 'infographic';
+  $('ps-max-currencies').value = ps.maxCurrencies || 3;
+  $('ps-node-scope').value = ps.nodeScope || 'route';
+  populatePeriodicNodeSelect(ps.specificNode || '');
+  $('ps-brand-title').value = psBranding.title || '';
+  $('ps-brand-subtitle').value = psBranding.subtitle || '';
+  $('ps-brand-footer').value = psBranding.footer !== undefined ? psBranding.footer : 'Powered by Mostrifier';
+  $('ps-icon-mode').value = psBranding.iconMode || 'auto';
+  updatePeriodicIconControls(Boolean(ps.hasCustomIcon));
+
+  $('ps-m-volume').checked = psMetrics.totalVolume !== false;
+  $('ps-m-trades').checked = psMetrics.totalTrades !== false;
+  $('ps-m-avg-size').checked = psMetrics.averageTradeAmount !== false;
+  $('ps-m-med-size').checked = Boolean(psMetrics.medianTradeAmount);
+  $('ps-m-per-day').checked = psMetrics.averageTradesPerDay !== false;
+  $('ps-m-premium').checked = psMetrics.averagePremium !== false;
+  $('ps-m-completion').checked = psMetrics.completionRate !== false;
+  $('ps-m-fill').checked = Boolean(psMetrics.fillRate);
+  $('ps-m-comparison').checked = psMetrics.periodComparison !== false;
+  $('ps-m-chart').checked = psMetrics.volumeChart !== false;
+  $('ps-m-split').checked = psMetrics.buySellSplit !== false;
+  $('ps-m-health').checked = psMetrics.nodeHealth !== false;
+  $('ps-m-alltime').checked = psMetrics.allTimeVolume !== false;
+
+  $('ps-premium-stat').value = ps.premiumStat || 'median';
+  $('ps-closing-mode').value = ps.closingMode || 'none';
+  $('ps-closing-msg').value = ps.closingMessage || '';
+  $('ps-random-msgs').value =
+    ps.randomMessages && ps.randomMessages.length > 0
+      ? ps.randomMessages.join('\n')
+      : (state.meta?.defaultClosingMessages || []).join('\n');
+  $('ps-skip-empty').checked = ps.skipEmptyPeriods !== false;
+  $('ps-pin').checked = Boolean(ps.pinMessage);
+  togglePeriodicFields();
+
   renderRoutes();
   updateSaveButtonsState();
 }
@@ -607,6 +680,37 @@ function updateSaveButtonsState() {
     dsForm.randomMessages.length !== cfgRandomMsgs.length ||
     dsForm.randomMessages.some((m, i) => m !== cfgRandomMsgs[i]);
   setBtn('save-summary-btn', dsDirty);
+
+  // Periodic summary
+  const ps = cfg.periodicSummary || {};
+  const psForm = readPeriodicSummaryForm();
+  const psCfgRandom =
+    ps.randomMessages && ps.randomMessages.length > 0
+      ? ps.randomMessages
+      : state.meta?.defaultClosingMessages || [];
+  const psDirty =
+    psForm.periods.weekly !== Boolean(ps.periods?.weekly) ||
+    psForm.periods.monthly !== Boolean(ps.periods?.monthly) ||
+    psForm.periods.quarterly !== Boolean(ps.periods?.quarterly) ||
+    psForm.time !== (ps.time || '10:00') ||
+    psForm.timezone !== (ps.timezone || 'UTC') ||
+    psForm.format !== (ps.format || 'infographic') ||
+    psForm.nodeScope !== (ps.nodeScope || 'route') ||
+    psForm.specificNode !== (ps.specificNode || '') ||
+    psForm.maxCurrencies !== (ps.maxCurrencies || 3) ||
+    psForm.skipEmptyPeriods !== (ps.skipEmptyPeriods !== false) ||
+    psForm.pinMessage !== Boolean(ps.pinMessage) ||
+    psForm.premiumStat !== (ps.premiumStat || 'median') ||
+    psForm.branding.title !== (ps.branding?.title || '').trim() ||
+    psForm.branding.subtitle !== (ps.branding?.subtitle || '').trim() ||
+    psForm.branding.footer !== (ps.branding?.footer !== undefined ? ps.branding.footer : 'Powered by Mostrifier').trim() ||
+    psForm.branding.iconMode !== (ps.branding?.iconMode || 'auto') ||
+    Object.keys(psForm.metrics).some((k) => psForm.metrics[k] !== Boolean(ps.metrics?.[k])) ||
+    psForm.closingMode !== (ps.closingMode || 'none') ||
+    psForm.closingMessage !== (ps.closingMessage || '').trim() ||
+    psForm.randomMessages.length !== psCfgRandom.length ||
+    psForm.randomMessages.some((m, i) => m !== psCfgRandom[i]);
+  setBtn('save-periodic-btn', psDirty);
 
   // General
   const genDirty =
@@ -778,6 +882,7 @@ function renderRoutes() {
               <span>Side: ${r.side.toUpperCase()}</span>
               ${r.deleteInactive ? '<span>• Auto-delete</span>' : ''}
               ${r.includeHashtags ? '<span>• Hashtags</span>' : ''}
+              ${[r.dailySummary ? 'D' : '', r.weeklySummary ? 'W' : '', r.monthlySummary ? 'M' : '', r.quarterlySummary ? 'Q' : ''].filter(Boolean).length ? `<span>• Summaries: ${[r.dailySummary ? 'D' : '', r.weeklySummary ? 'W' : '', r.monthlySummary ? 'M' : '', r.quarterlySummary ? 'Q' : ''].filter(Boolean).join('/')}</span>` : ''}
             </div>
           </div>
           <div class="item-actions">
@@ -919,6 +1024,10 @@ async function openRouteModal(route = null) {
   $('rm-delete-inactive').checked = route ? Boolean(route.deleteInactive) : true;
   $('rm-include-hashtags').checked = Boolean(route?.includeHashtags);
   $('rm-daily-summary').checked = route ? Boolean(route.dailySummary) : true;
+  $('rm-weekly-summary').checked = Boolean(route?.weeklySummary);
+  $('rm-monthly-summary').checked = Boolean(route?.monthlySummary);
+  $('rm-quarterly-summary').checked = Boolean(route?.quarterlySummary);
+  $('rm-periodic-format').value = route?.periodicSummaryFormat || 'default';
   $('rm-enabled').checked = route ? Boolean(route.enabled) : true;
 
   // WhatsApp fields
@@ -1012,21 +1121,33 @@ function toggleRouteModalFields() {
   const sigKind = $('rm-sig-kind').value;
   $('rm-sig-group-fields').style.display = sigKind === 'group' ? 'grid' : 'none';
   $('rm-sig-contact-fields').style.display = sigKind === 'contact' ? 'block' : 'none';
+
+  const anyPeriodic =
+    $('rm-weekly-summary').checked ||
+    $('rm-monthly-summary').checked ||
+    $('rm-quarterly-summary').checked;
+  $('rm-periodic-format-group').style.display = anyPeriodic ? 'flex' : 'none';
 }
 
 function buildRouteFromModal() {
   const channel = $('rm-channel').value;
+  const routeId = $('rm-id').value || `route-${Date.now()}`;
+  const existingRoute = state.config?.routes?.find((r) => r.id === routeId);
   const route = {
-    id: $('rm-id').value || `route-${Date.now()}`,
+    id: routeId,
     name: $('rm-name').value.trim(),
     enabled: $('rm-enabled').checked,
     channel,
     currencies: Array.from(state.selectedCurrenciesInModal),
-    nodes: [],
+    nodes: existingRoute?.nodes || [],
     side: $('rm-side').value,
     language: $('rm-lang').value,
     deleteInactive: $('rm-delete-inactive').checked,
     dailySummary: $('rm-daily-summary').checked,
+    weeklySummary: $('rm-weekly-summary').checked,
+    monthlySummary: $('rm-monthly-summary').checked,
+    quarterlySummary: $('rm-quarterly-summary').checked,
+    periodicSummaryFormat: $('rm-periodic-format').value || 'default',
     includeHashtags: $('rm-include-hashtags').checked,
     orderLinkTemplate: $('rm-link-override').value.trim() || undefined
   };
@@ -1131,6 +1252,157 @@ function readDailySummaryForm() {
   };
 }
 
+function populatePeriodicNodeSelect(selectedPubkey) {
+  const sel = $('ps-specific-node');
+  if (!sel) return;
+  const currentVal = selectedPubkey !== undefined ? selectedPubkey : sel.value;
+  const nodes = state.nodes || [];
+  const options = ['<option value="">-- Select a Mostro node --</option>'];
+  const seen = new Set();
+  for (const n of nodes) {
+    const pk = (n.pubkey || '').toLowerCase();
+    if (!pk || seen.has(pk)) continue;
+    seen.add(pk);
+    const label = n.name ? `${n.name} (${n.npub?.slice(0, 12) || pk.slice(0, 10)}…)` : n.npub || pk;
+    options.push(`<option value="${escapeHtml(pk)}">${escapeHtml(label)}</option>`);
+  }
+  if (currentVal && !seen.has(currentVal.toLowerCase())) {
+    options.push(`<option value="${escapeHtml(currentVal.toLowerCase())}">${escapeHtml(currentVal)}</option>`);
+  }
+  sel.innerHTML = options.join('');
+  sel.value = (currentVal || '').toLowerCase();
+}
+
+function updatePeriodicIconControls(hasCustomIcon) {
+  const removeBtn = $('ps-icon-remove-btn');
+  const statusChip = $('ps-icon-status');
+  if (removeBtn) removeBtn.style.display = hasCustomIcon ? 'inline-flex' : 'none';
+  if (statusChip) {
+    statusChip.className = hasCustomIcon ? 'chip chip-lime' : 'chip';
+    statusChip.textContent = hasCustomIcon ? 'Custom Icon Uploaded' : 'No Custom Icon';
+  }
+}
+
+function togglePeriodicFields() {
+  const scope = $('ps-node-scope').value;
+  $('ps-specific-node-group').style.display = scope === 'specific' ? 'flex' : 'none';
+  const closingMode = $('ps-closing-mode').value;
+  $('ps-fixed-group').style.display = closingMode === 'fixed' ? 'flex' : 'none';
+  $('ps-random-group').style.display = closingMode === 'random' ? 'flex' : 'none';
+}
+
+function readPeriodicSummaryForm() {
+  return {
+    periods: {
+      weekly: $('ps-weekly').checked,
+      monthly: $('ps-monthly').checked,
+      quarterly: $('ps-quarterly').checked
+    },
+    time: $('ps-time').value || '10:00',
+    timezone: $('ps-timezone').value || 'UTC',
+    format: $('ps-format').value || 'infographic',
+    nodeScope: $('ps-node-scope').value || 'route',
+    specificNode: $('ps-specific-node').value || '',
+    maxCurrencies: Math.min(5, Math.max(1, parseInt($('ps-max-currencies').value, 10) || 3)),
+    skipEmptyPeriods: $('ps-skip-empty').checked,
+    pinMessage: $('ps-pin').checked,
+    premiumStat: $('ps-premium-stat').value || 'median',
+    branding: {
+      title: $('ps-brand-title').value.trim(),
+      subtitle: $('ps-brand-subtitle').value.trim(),
+      footer: $('ps-brand-footer').value.trim(),
+      iconMode: $('ps-icon-mode').value || 'auto'
+    },
+    metrics: {
+      totalVolume: $('ps-m-volume').checked,
+      totalTrades: $('ps-m-trades').checked,
+      averageTradeAmount: $('ps-m-avg-size').checked,
+      medianTradeAmount: $('ps-m-med-size').checked,
+      averageTradesPerDay: $('ps-m-per-day').checked,
+      averagePremium: $('ps-m-premium').checked,
+      completionRate: $('ps-m-completion').checked,
+      fillRate: $('ps-m-fill').checked,
+      periodComparison: $('ps-m-comparison').checked,
+      volumeChart: $('ps-m-chart').checked,
+      buySellSplit: $('ps-m-split').checked,
+      nodeHealth: $('ps-m-health').checked,
+      allTimeVolume: $('ps-m-alltime').checked
+    },
+    closingMode: $('ps-closing-mode').value || 'none',
+    closingMessage: $('ps-closing-msg').value.trim(),
+    randomMessages: $('ps-random-msgs')
+      .value.split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  };
+}
+
+function schedulePeriodicPreview() {
+  if (state.periodicPreviewTimer) clearTimeout(state.periodicPreviewTimer);
+  state.periodicPreviewTimer = setTimeout(() => {
+    state.periodicPreviewTimer = null;
+    refreshPeriodicPreview();
+  }, 180);
+}
+
+async function refreshPeriodicPreview() {
+  const img = $('ps-preview-img');
+  const frame = $('ps-preview-img-frame');
+  const placeholder = $('ps-preview-placeholder');
+  const textBox = $('ps-preview-text-box');
+  const dlBtn = $('ps-download-png-btn');
+  const metaEl = $('ps-preview-meta');
+  const capLabel = $('ps-preview-caption-label');
+
+  try {
+    const draft = readPeriodicSummaryForm();
+    const period = $('ps-preview-period').value || 'weekly';
+    const language = $('ps-preview-lang').value || 'EN';
+    const useSampleData = $('ps-preview-sample').checked;
+
+    const res = await api('/api/periodic-summary/preview', {
+      method: 'POST',
+      body: JSON.stringify({
+        period,
+        periodicSummary: draft,
+        language,
+        useSampleData
+      })
+    });
+
+    state.lastPeriodicPeriodKey = res.periodKey || period;
+    updatePeriodicIconControls(Boolean(res.hasCustomIcon));
+
+    if (res.format === 'infographic' && res.imageDataUrl) {
+      state.lastPeriodicPreviewDataUrl = res.imageDataUrl;
+      frame.style.display = 'flex';
+      img.src = res.imageDataUrl;
+      img.style.display = 'block';
+      placeholder.style.display = 'none';
+      dlBtn.disabled = false;
+      const kb = (res.imageBytes / 1024).toFixed(1);
+      metaEl.textContent = `${kb} KB · ${res.imageWidth}×${res.imageHeight} PNG-8 (${res.periodKey})`;
+      capLabel.textContent = 'Accompanying caption';
+      textBox.textContent = res.captionText;
+    } else {
+      state.lastPeriodicPreviewDataUrl = null;
+      frame.style.display = 'none';
+      img.style.display = 'none';
+      dlBtn.disabled = true;
+      metaEl.textContent = `Text-only report (${res.periodKey})`;
+      capLabel.textContent = 'Full text report';
+      textBox.textContent = res.whatsappText;
+    }
+  } catch (err) {
+    state.lastPeriodicPreviewDataUrl = null;
+    dlBtn.disabled = true;
+    placeholder.style.display = 'block';
+    placeholder.textContent = `Preview error: ${err.message}`;
+    img.style.display = 'none';
+    textBox.textContent = `Preview error: ${err.message}`;
+  }
+}
+
 // Loaders
 async function loadStatus() {
   state.status = await api('/api/status');
@@ -1140,6 +1412,7 @@ async function loadStatus() {
 async function loadNodes() {
   state.nodes = await api('/api/nodes');
   renderNodes();
+  populatePeriodicNodeSelect(state.config?.periodicSummary?.specificNode || $('ps-specific-node')?.value || '');
 }
 
 async function loadOrders() {
@@ -1436,6 +1709,103 @@ function bindEvents() {
     } catch (err) {
       toast(err.message, true);
     }
+  });
+
+  // Periodic summary
+  [
+    'ps-weekly', 'ps-monthly', 'ps-quarterly', 'ps-time', 'ps-timezone', 'ps-format',
+    'ps-max-currencies', 'ps-node-scope', 'ps-specific-node', 'ps-icon-mode',
+    'ps-m-volume', 'ps-m-trades', 'ps-m-avg-size', 'ps-m-med-size', 'ps-m-per-day',
+    'ps-m-premium', 'ps-m-completion', 'ps-m-fill', 'ps-m-comparison', 'ps-m-chart',
+    'ps-m-split', 'ps-m-health', 'ps-m-alltime', 'ps-premium-stat', 'ps-closing-mode',
+    'ps-skip-empty', 'ps-pin', 'ps-preview-period', 'ps-preview-lang', 'ps-preview-sample'
+  ].forEach((id) => {
+    $(id).addEventListener('change', () => {
+      if (id === 'ps-node-scope' || id === 'ps-closing-mode') togglePeriodicFields();
+      updateSaveButtonsState();
+      schedulePeriodicPreview();
+    });
+  });
+
+  ['ps-brand-title', 'ps-brand-subtitle', 'ps-brand-footer', 'ps-closing-msg', 'ps-random-msgs'].forEach((id) => {
+    $(id).addEventListener('input', () => {
+      updateSaveButtonsState();
+      schedulePeriodicPreview();
+    });
+  });
+
+  $('save-periodic-btn').addEventListener('click', () => {
+    saveConfigPatch({ periodicSummary: readPeriodicSummaryForm() }, 'Periodic summary settings saved');
+  });
+
+  $('test-periodic-btn').addEventListener('click', async () => {
+    try {
+      const period = $('ps-preview-period').value || 'weekly';
+      const useSampleData = $('ps-preview-sample').checked;
+      const res = await api('/api/periodic-summary/test', {
+        method: 'POST',
+        body: JSON.stringify({ period, useSampleData })
+      });
+      toast(res.message);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  $('ps-download-png-btn').addEventListener('click', () => {
+    if (!state.lastPeriodicPreviewDataUrl) return;
+    const link = document.createElement('a');
+    link.href = state.lastPeriodicPreviewDataUrl;
+    link.download = `mostro-${String(state.lastPeriodicPeriodKey || 'report').toLowerCase()}.png`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  });
+
+  $('ps-icon-upload-btn').addEventListener('click', async () => {
+    const fileInput = $('ps-icon-file');
+    const file = fileInput.files?.[0];
+    if (!file) {
+      toast('Select a PNG or JPEG file first', true);
+      return;
+    }
+    if (file.size > 256 * 1024) {
+      toast('Icon file must be 256 KB or smaller', true);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const res = await api('/api/periodic-summary/icon', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl: String(reader.result || '') })
+        });
+        fileInput.value = '';
+        if (state.config?.periodicSummary) state.config.periodicSummary.hasCustomIcon = true;
+        updatePeriodicIconControls(true);
+        toast(res.message);
+        refreshPeriodicPreview();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    };
+    reader.readAsDataURL(file);
+  });
+
+  $('ps-icon-remove-btn').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/periodic-summary/icon', { method: 'DELETE' });
+      if (state.config?.periodicSummary) state.config.periodicSummary.hasCustomIcon = false;
+      updatePeriodicIconControls(false);
+      toast(res.message);
+      refreshPeriodicPreview();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+
+  ['rm-weekly-summary', 'rm-monthly-summary', 'rm-quarterly-summary'].forEach((id) => {
+    $(id).addEventListener('change', toggleRouteModalFields);
   });
 
   // General & Maintenance
@@ -1764,9 +2134,11 @@ async function loadApp() {
     state.status = status;
 
     // Populate dropdowns
-    $('ds-timezone').innerHTML = meta.timezones
+    const tzOptionsHtml = meta.timezones
       .map((t) => `<option value="${escapeHtml(t.value)}">${escapeHtml(t.label)}</option>`)
       .join('');
+    $('ds-timezone').innerHTML = tzOptionsHtml;
+    $('ps-timezone').innerHTML = tzOptionsHtml;
     $('rm-wa-cc').innerHTML = meta.countries
       .map((c) => `<option value="${escapeHtml(c.dialCode)}">${c.flag} ${escapeHtml(c.name)} (${escapeHtml(c.dialCode)})</option>`)
       .join('');

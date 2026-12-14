@@ -574,6 +574,10 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
     const recipient = await this.resolveRecipient(route);
     const message = formatSignalText(payload.text);
 
+    const attachmentData = payload.image
+      ? `data:${payload.image.mimeType};filename=${payload.image.filename};base64,${payload.image.buffer.toString('base64')}`
+      : null;
+
     const res = await this.requestBytes('/v2/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -581,6 +585,7 @@ export class SignalChannel extends EventEmitter implements NotificationChannel {
         message,
         number: this.activeAccount,
         recipients: [recipient],
+        ...(attachmentData ? { base64_attachments: [attachmentData] } : {}),
         // Use Signal's normal multi-device sync transcript instead of self-messaging
         // so the host device treats sent messages as own outgoing messages and applies
         // remote-delete syncs consistently across both host and recipients.

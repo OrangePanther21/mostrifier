@@ -235,6 +235,77 @@ const MIGRATIONS: Migration[] = [
           ON short_links(expires_at);
       `);
     }
+  },
+  {
+    version: 6,
+    name: 'periodic_summaries_and_lifetime_stats',
+    up: (db) => {
+      const statsColumns = new Set(
+        (db.pragma('table_info(stats_offers)') as Array<{ name: string }>).map((column) => column.name)
+      );
+      if (!statsColumns.has('event_time_ms')) {
+        db.exec('ALTER TABLE stats_offers ADD COLUMN event_time_ms INTEGER');
+      }
+      if (!statsColumns.has('settled_at_ms')) {
+        db.exec('ALTER TABLE stats_offers ADD COLUMN settled_at_ms INTEGER');
+      }
+      if (!statsColumns.has('fiat_amount')) {
+        db.exec('ALTER TABLE stats_offers ADD COLUMN fiat_amount REAL');
+      }
+      if (!statsColumns.has('was_taken')) {
+        db.exec('ALTER TABLE stats_offers ADD COLUMN was_taken INTEGER NOT NULL DEFAULT 0');
+      }
+
+      // Backfill existing rows from hour_bucket and tracked_orders when available.
+      db.exec(`
+        UPDATE stats_offers
+        SET event_time_ms = hour_bucket * 3600000
+        WHERE event_time_ms IS NULL;
+
+        UPDATE stats_offers
+        SET settled_at_ms = COALESCE(event_time_ms, hour_bucket * 3600000)
+        WHERE status = 'success' AND settled_at_ms IS NULL;
+
+        UPDATE stats_offers
+        SET was_taken = 1
+        WHERE status IN ('in-progress', 'success') AND was_taken = 0;
+
+        UPDATE stats_offers
+        SET fiat_amount = (
+          SELECT COALESCE(t.fiat_amount, t.max_amount, t.min_amount)
+          FROM tracked_orders t
+          WHERE t.order_key = stats_offers.order_key
+        )
+        WHERE fiat_amount IS NULL;
+
+        CREATE INDEX IF NOT EXISTS idx_stats_offers_event_time
+          ON stats_offers(event_time_ms);
+        CREATE INDEX IF NOT EXISTS idx_stats_offers_settled_at
+          ON stats_offers(settled_at_ms);
+
+        CREATE TABLE IF NOT EXISTS stats_lifetime_archive (
+          node_pubkey TEXT NOT NULL,
+          currency TEXT NOT NULL,
+          side TEXT NOT NULL,
+          trade_count INTEGER NOT NULL DEFAULT 0,
+          volume_sats INTEGER NOT NULL DEFAULT 0,
+          volume_fiat REAL NOT NULL DEFAULT 0,
+          first_trade_ms INTEGER,
+          PRIMARY KEY (node_pubkey, currency, side)
+        );
+
+        CREATE TABLE IF NOT EXISTS sent_periodic_summaries (
+          period_type TEXT NOT NULL,
+          period_key TEXT NOT NULL,
+          route_id TEXT NOT NULL,
+          sent_at INTEGER NOT NULL,
+          PRIMARY KEY (period_type, period_key, route_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_sent_periodic_sent_at
+          ON sent_periodic_summaries(sent_at);
+      `);
+    }
   }
 ];
 

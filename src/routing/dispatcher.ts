@@ -188,10 +188,10 @@ export class OrderDispatcher {
     const btcPrice = this.priceService.getCachedBtcPrice(order.fiatCode);
     const estSats = this.estimateOrderSats(order, btcPrice);
 
-    // Non-pending order -> record/update status in 24h stats and clean up any sent messages across channels.
+    // Non-pending order -> record/update status in stats and clean up any sent messages across channels.
     if (order.status !== 'pending') {
-      if (order.status === 'success') {
-        // Ensure completed trades are captured even if Mostrifier came online after the initial pending event.
+      if (order.status === 'success' || order.status === 'in-progress') {
+        // Ensure taken and completed trades are captured even if Mostrifier came online after the initial pending event.
         this.statsRepo.recordOffer(order, estSats);
       } else {
         this.statsRepo.updateOfferStatus(order.orderKey, order.status);

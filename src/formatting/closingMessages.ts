@@ -1,4 +1,10 @@
-import { DailySummaryConfig } from '../config/schema.js';
+import { ClosingMode } from '../config/schema.js';
+
+export interface ClosingMessageConfig {
+  closingMode: ClosingMode;
+  closingMessage: string;
+  randomMessages?: string[];
+}
 
 export const DEFAULT_RANDOM_CLOSING_MESSAGES = [
   'Stay humble, stack sats. ⚡',
@@ -8,7 +14,7 @@ export const DEFAULT_RANDOM_CLOSING_MESSAGES = [
   'No KYC, no middlemen — just Bitcoin & Nostr. ⚡'
 ];
 
-export function selectClosingMessage(cfg: DailySummaryConfig): string | null {
+export function selectClosingMessage(cfg: ClosingMessageConfig): string | null {
   if (cfg.closingMode === 'none') return null;
 
   if (cfg.closingMode === 'fixed') {

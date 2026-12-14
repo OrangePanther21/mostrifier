@@ -470,7 +470,13 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
     if (!this.isReady() || this.sock !== sock) {
       throw new Error('WhatsApp connection changed before sending');
     }
-    const sent = await sock.sendMessage(jid, { text: payload.text });
+    const sent = payload.image
+      ? await sock.sendMessage(jid, {
+          image: payload.image.buffer,
+          mimetype: payload.image.mimeType,
+          caption: payload.text
+        })
+      : await sock.sendMessage(jid, { text: payload.text });
     if (!sent || !sent.key || !sent.key.id) {
       throw new Error('WhatsApp send returned without a message key');
     }

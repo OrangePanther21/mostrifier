@@ -64,6 +64,24 @@ const SignalApiUrlSchema = z
     { message: 'Signal API URL must be a valid http:// or https:// URL without credentials' }
   );
 
+export const PeriodicSummaryPeriodSchema = z.enum(['weekly', 'monthly', 'quarterly']);
+export type PeriodicSummaryPeriod = z.infer<typeof PeriodicSummaryPeriodSchema>;
+
+export const PeriodicSummaryFormatSchema = z.enum(['infographic', 'text']);
+export type PeriodicSummaryFormat = z.infer<typeof PeriodicSummaryFormatSchema>;
+
+export const PeriodicRouteFormatSchema = z.enum(['default', 'infographic', 'text']);
+export type PeriodicRouteFormat = z.infer<typeof PeriodicRouteFormatSchema>;
+
+export const PeriodicSummaryNodeScopeSchema = z.enum(['route', 'specific']);
+export type PeriodicSummaryNodeScope = z.infer<typeof PeriodicSummaryNodeScopeSchema>;
+
+export const PeriodicSummaryIconModeSchema = z.enum(['auto', 'custom', 'default', 'none']);
+export type PeriodicSummaryIconMode = z.infer<typeof PeriodicSummaryIconModeSchema>;
+
+export const PeriodicSummaryPremiumStatSchema = z.enum(['median', 'average']);
+export type PeriodicSummaryPremiumStat = z.infer<typeof PeriodicSummaryPremiumStatSchema>;
+
 export const RouteRuleSchema = z.object({
   id: z.string().trim().min(1).max(128),
   name: z.string().trim().min(1).max(200),
@@ -80,6 +98,10 @@ export const RouteRuleSchema = z.object({
   language: LanguageSchema.default('EN'),
   deleteInactive: z.boolean().default(true),
   dailySummary: z.boolean().default(true),
+  weeklySummary: z.boolean().default(false),
+  monthlySummary: z.boolean().default(false),
+  quarterlySummary: z.boolean().default(false),
+  periodicSummaryFormat: PeriodicRouteFormatSchema.default('default'),
   includeHashtags: z.boolean().default(false),
   orderLinkTemplate: OrderLinkTemplateSchema.optional()
 });
@@ -120,6 +142,98 @@ export const DailySummaryConfigSchema = z.object({
   randomMessages: z.array(z.string().max(1000)).max(50).default([])
 });
 export type DailySummaryConfig = z.infer<typeof DailySummaryConfigSchema>;
+
+export const PeriodicSummaryPeriodsSchema = z.object({
+  weekly: z.boolean().default(false),
+  monthly: z.boolean().default(false),
+  quarterly: z.boolean().default(false)
+});
+export type PeriodicSummaryPeriods = z.infer<typeof PeriodicSummaryPeriodsSchema>;
+
+export const PeriodicSummaryMetricsSchema = z.object({
+  totalVolume: z.boolean().default(true),
+  totalTrades: z.boolean().default(true),
+  averageTradeAmount: z.boolean().default(true),
+  medianTradeAmount: z.boolean().default(false),
+  averageTradesPerDay: z.boolean().default(true),
+  averagePremium: z.boolean().default(true),
+  completionRate: z.boolean().default(true),
+  fillRate: z.boolean().default(false),
+  periodComparison: z.boolean().default(true),
+  volumeChart: z.boolean().default(true),
+  buySellSplit: z.boolean().default(true),
+  nodeHealth: z.boolean().default(true),
+  allTimeVolume: z.boolean().default(true)
+});
+export type PeriodicSummaryMetrics = z.infer<typeof PeriodicSummaryMetricsSchema>;
+
+export const PeriodicSummaryBrandingSchema = z.object({
+  title: z.string().trim().max(80).default(''),
+  subtitle: z.string().trim().max(120).default(''),
+  footer: z.string().trim().max(120).default('Powered by Mostrifier'),
+  iconMode: PeriodicSummaryIconModeSchema.default('auto')
+});
+export type PeriodicSummaryBranding = z.infer<typeof PeriodicSummaryBrandingSchema>;
+
+export const DEFAULT_PERIODIC_SUMMARY_CONFIG = {
+  periods: {
+    weekly: false,
+    monthly: false,
+    quarterly: false
+  },
+  time: '10:00',
+  timezone: 'UTC',
+  format: 'infographic' as const,
+  nodeScope: 'route' as const,
+  specificNode: '',
+  maxCurrencies: 3,
+  skipEmptyPeriods: true,
+  pinMessage: false,
+  premiumStat: 'median' as const,
+  branding: {
+    title: '',
+    subtitle: '',
+    footer: 'Powered by Mostrifier',
+    iconMode: 'auto' as const
+  },
+  metrics: {
+    totalVolume: true,
+    totalTrades: true,
+    averageTradeAmount: true,
+    medianTradeAmount: false,
+    averageTradesPerDay: true,
+    averagePremium: true,
+    completionRate: true,
+    fillRate: false,
+    periodComparison: true,
+    volumeChart: true,
+    buySellSplit: true,
+    nodeHealth: true,
+    allTimeVolume: true
+  },
+  closingMode: 'none' as const,
+  closingMessage: '',
+  randomMessages: [] as string[]
+};
+
+export const PeriodicSummaryConfigSchema = z.object({
+  periods: PeriodicSummaryPeriodsSchema.default(DEFAULT_PERIODIC_SUMMARY_CONFIG.periods),
+  time: z.string().regex(/^\d{2}:\d{2}$/, 'Must be HH:MM').default('10:00'),
+  timezone: z.string().max(100).default('UTC'),
+  format: PeriodicSummaryFormatSchema.default('infographic'),
+  nodeScope: PeriodicSummaryNodeScopeSchema.default('route'),
+  specificNode: z.string().trim().max(128).default(''),
+  maxCurrencies: z.number().int().min(1).max(5).default(3),
+  skipEmptyPeriods: z.boolean().default(true),
+  pinMessage: z.boolean().default(false),
+  premiumStat: PeriodicSummaryPremiumStatSchema.default('median'),
+  branding: PeriodicSummaryBrandingSchema.default(DEFAULT_PERIODIC_SUMMARY_CONFIG.branding),
+  metrics: PeriodicSummaryMetricsSchema.default(DEFAULT_PERIODIC_SUMMARY_CONFIG.metrics),
+  closingMode: ClosingModeSchema.default('none'),
+  closingMessage: z.string().max(2000).default(''),
+  randomMessages: z.array(z.string().max(1000)).max(50).default([])
+});
+export type PeriodicSummaryConfig = z.infer<typeof PeriodicSummaryConfigSchema>;
 
 const TorProxyUrlSchema = z
   .string()
@@ -280,7 +394,8 @@ export const AppConfigSchema = z.object({
     closingMode: 'none',
     closingMessage: '',
     randomMessages: []
-  })
+  }),
+  periodicSummary: PeriodicSummaryConfigSchema.default(DEFAULT_PERIODIC_SUMMARY_CONFIG)
 });
 
 export type AppConfig = z.infer<typeof AppConfigSchema>;
@@ -326,6 +441,50 @@ export const SummaryPreviewSchema = z
     dailySummary: DailySummaryDraftSchema.optional(),
     language: LanguageSchema.optional(),
     currencies: z.array(CurrencyCodeSchema).max(10).optional()
+  })
+  .strict();
+
+const PeriodicSummaryDraftSchema = z
+  .object({
+    periods: PeriodicSummaryPeriodsSchema.partial().optional(),
+    time: z.string().regex(/^\d{2}:\d{2}$/, 'Must be HH:MM').optional(),
+    timezone: z.string().max(100).optional(),
+    format: PeriodicSummaryFormatSchema.optional(),
+    nodeScope: PeriodicSummaryNodeScopeSchema.optional(),
+    specificNode: z.string().trim().max(128).optional(),
+    maxCurrencies: z.number().int().min(1).max(5).optional(),
+    skipEmptyPeriods: z.boolean().optional(),
+    pinMessage: z.boolean().optional(),
+    premiumStat: PeriodicSummaryPremiumStatSchema.optional(),
+    branding: PeriodicSummaryBrandingSchema.partial().optional(),
+    metrics: PeriodicSummaryMetricsSchema.partial().optional(),
+    closingMode: ClosingModeSchema.optional(),
+    closingMessage: z.string().max(2000).optional(),
+    randomMessages: z.array(z.string().max(1000)).max(50).optional()
+  })
+  .strict();
+
+export const PeriodicSummaryPreviewSchema = z
+  .object({
+    period: PeriodicSummaryPeriodSchema.default('weekly'),
+    periodicSummary: PeriodicSummaryDraftSchema.optional(),
+    language: LanguageSchema.optional(),
+    useSampleData: z.boolean().optional(),
+    routeId: z.string().trim().min(1).max(128).optional()
+  })
+  .strict();
+
+export const PeriodicSummaryTestSchema = z
+  .object({
+    period: PeriodicSummaryPeriodSchema.default('weekly'),
+    routeId: z.string().trim().min(1).max(128).optional(),
+    useSampleData: z.boolean().optional()
+  })
+  .strict();
+
+export const PeriodicSummaryIconUploadSchema = z
+  .object({
+    dataUrl: z.string().min(16).max(400_000)
   })
   .strict();
 

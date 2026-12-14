@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events';
-import { Bot, InlineKeyboard } from 'grammy';
+import { Bot, InlineKeyboard, InputFile } from 'grammy';
 import { ChannelType, RouteRule } from '../../config/schema.js';
 import { logger, redactSecrets } from '../../utils/logger.js';
 import { TorProxyManager } from '../../utils/tor.js';
@@ -152,11 +152,21 @@ export class TelegramChannel extends EventEmitter implements NotificationChannel
         ? new InlineKeyboard().url(payload.button.label, payload.button.url)
         : undefined;
 
-    const sent = await this.bot.api.sendMessage(chatId, payload.html || payload.text, {
-      parse_mode: payload.html ? 'HTML' : undefined,
-      link_preview_options: { is_disabled: true },
-      ...(keyboard ? { reply_markup: keyboard } : {})
-    });
+    const sent = payload.image
+      ? await this.bot.api.sendPhoto(
+          chatId,
+          new InputFile(payload.image.buffer, payload.image.filename),
+          {
+            caption: (payload.html || payload.text).slice(0, 1024),
+            parse_mode: payload.html ? 'HTML' : undefined,
+            ...(keyboard ? { reply_markup: keyboard } : {})
+          }
+        )
+      : await this.bot.api.sendMessage(chatId, payload.html || payload.text, {
+          parse_mode: payload.html ? 'HTML' : undefined,
+          link_preview_options: { is_disabled: true },
+          ...(keyboard ? { reply_markup: keyboard } : {})
+        });
 
     return {
       targetKey: String(sent.chat.id),

@@ -141,7 +141,7 @@
         </button>
         <button class="nav-item" data-tab="summary">
           <span class="nav-icon-tile">📊</span>
-          <span>Daily Summary</span>
+          <span>Summaries</span>
         </button>
         <button class="nav-item" data-tab="settings">
           <span class="nav-icon-tile">⚙️</span>
@@ -454,110 +454,358 @@
           </div>
         </section>
 
-        <!-- DAILY SUMMARY TAB -->
+        <!-- SUMMARIES TAB (Daily + Weekly/Monthly/Quarterly) -->
         <section class="tab-panel" id="tab-summary">
-          <div class="grid-2">
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h2 class="card-title">Daily Summary Schedule</h2>
-                  <p class="card-subtitle">Sent to all enabled routes with "Daily Summary" toggled on</p>
+          <div class="subtab-bar" role="tablist">
+            <button class="subtab-btn active" data-summary-subtab="daily" type="button">Daily Summary</button>
+            <button class="subtab-btn" data-summary-subtab="periodic" type="button">Weekly / Monthly / Quarterly</button>
+          </div>
+
+          <div class="subtab-panel active" id="summary-subtab-daily">
+            <div class="grid-2">
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="card-title">Daily Summary Schedule</h2>
+                    <p class="card-subtitle">Sent to all enabled routes with "Daily Summary" toggled on</p>
+                  </div>
+                </div>
+
+                <div class="list-stack">
+                  <div class="switch-row">
+                    <span class="switch-label">Enable Daily Summary</span>
+                    <label class="switch">
+                      <input type="checkbox" id="ds-enabled">
+                      <span class="slider"></span>
+                    </label>
+                  </div>
+
+                  <div class="form-grid">
+                    <div class="form-group">
+                      <label for="ds-time">Send Time (24h)</label>
+                      <input type="time" id="ds-time" value="09:00">
+                    </div>
+                    <div class="form-group">
+                      <label for="ds-timezone">Timezone</label>
+                      <select id="ds-timezone"></select>
+                    </div>
+                    <div class="form-group">
+                      <label for="ds-max-currencies">Max Currencies Shown</label>
+                      <input type="number" id="ds-max-currencies" min="1" max="10" value="3">
+                      <span class="form-hint">Top currencies by 24h volume (default 3 to keep messages compact)</span>
+                    </div>
+                  </div>
+
+                  <div class="switch-row">
+                    <span class="switch-label">Include BTC Price (Mostro kind 30078 / Yadio)</span>
+                    <label class="switch"><input type="checkbox" id="ds-sec-price"><span class="slider"></span></label>
+                  </div>
+                  <div class="switch-row">
+                    <span class="switch-label">Include 24h Price Movement</span>
+                    <label class="switch"><input type="checkbox" id="ds-sec-move"><span class="slider"></span></label>
+                  </div>
+                  <div class="switch-row">
+                    <span class="switch-label">Include 24h Offer Statistics &amp; Volume</span>
+                    <label class="switch"><input type="checkbox" id="ds-sec-offers"><span class="slider"></span></label>
+                  </div>
+                  <div class="switch-row">
+                    <span class="switch-label">Include Average Buy/Sell Premiums</span>
+                    <label class="switch"><input type="checkbox" id="ds-sec-premium"><span class="slider"></span></label>
+                  </div>
+                  <div class="form-group" id="ds-premium-source-group">
+                    <label for="ds-premium-source">Premium Calculation Source</label>
+                    <select id="ds-premium-source">
+                      <option value="completed_fallback">Completed trades (fallback to listed offers)</option>
+                      <option value="completed_only">Completed trades only</option>
+                      <option value="all_listed">All listed offers</option>
+                    </select>
+                    <span class="form-hint">Uses the 24h median premium to prevent outlier offers from skewing the summary.</span>
+                  </div>
+                  <div class="switch-row">
+                    <span class="switch-label">Include Mostro Node Health</span>
+                    <label class="switch"><input type="checkbox" id="ds-sec-health"><span class="slider"></span></label>
+                  </div>
+
+                  <div class="form-group">
+                    <label for="ds-closing-mode">Closing Message Mode</label>
+                    <select id="ds-closing-mode">
+                      <option value="none">None</option>
+                      <option value="fixed">Fixed custom message</option>
+                      <option value="random">Random from pool</option>
+                    </select>
+                  </div>
+
+                  <div class="form-group" id="ds-fixed-group" style="display: none;">
+                    <label for="ds-closing-msg">Custom Closing Message</label>
+                    <input type="text" id="ds-closing-msg" placeholder="Stay humble, stack sats! ⚡">
+                  </div>
+
+                  <div class="form-group" id="ds-random-group" style="display: none;">
+                    <label for="ds-random-msgs">Random Messages (one per line)</label>
+                    <textarea id="ds-random-msgs" rows="4"></textarea>
+                  </div>
+
+                  <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                    <button class="btn btn-primary btn-sm" id="save-summary-btn">Save Daily Settings</button>
+                    <button class="btn btn-secondary btn-sm" id="test-summary-btn">Send Test Daily Summary Now</button>
+                  </div>
                 </div>
               </div>
 
-              <div class="list-stack">
-                <div class="switch-row">
-                  <span class="switch-label">Enable Daily Summary</span>
-                  <label class="switch">
-                    <input type="checkbox" id="ds-enabled">
-                    <span class="slider"></span>
-                  </label>
-                </div>
-
-                <div class="form-grid">
-                  <div class="form-group">
-                    <label for="ds-time">Send Time (24h)</label>
-                    <input type="time" id="ds-time" value="09:00">
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="card-title">Live Message Preview</h2>
+                    <p class="card-subtitle">Preview updates as you toggle sections</p>
                   </div>
-                  <div class="form-group">
-                    <label for="ds-timezone">Timezone</label>
-                    <select id="ds-timezone"></select>
-                  </div>
-                  <div class="form-group">
-                    <label for="ds-max-currencies">Max Currencies Shown</label>
-                    <input type="number" id="ds-max-currencies" min="1" max="10" value="3">
-                    <span class="form-hint">Top currencies by 24h volume (default 3 to keep messages compact)</span>
-                  </div>
-                </div>
-
-                <div class="switch-row">
-                  <span class="switch-label">Include BTC Price (Mostro kind 30078 / Yadio)</span>
-                  <label class="switch"><input type="checkbox" id="ds-sec-price"><span class="slider"></span></label>
-                </div>
-                <div class="switch-row">
-                  <span class="switch-label">Include 24h Price Movement</span>
-                  <label class="switch"><input type="checkbox" id="ds-sec-move"><span class="slider"></span></label>
-                </div>
-                <div class="switch-row">
-                  <span class="switch-label">Include 24h Offer Statistics &amp; Volume</span>
-                  <label class="switch"><input type="checkbox" id="ds-sec-offers"><span class="slider"></span></label>
-                </div>
-                <div class="switch-row">
-                  <span class="switch-label">Include Average Buy/Sell Premiums</span>
-                  <label class="switch"><input type="checkbox" id="ds-sec-premium"><span class="slider"></span></label>
-                </div>
-                <div class="form-group" id="ds-premium-source-group">
-                  <label for="ds-premium-source">Premium Calculation Source</label>
-                  <select id="ds-premium-source">
-                    <option value="completed_fallback">Completed trades (fallback to listed offers)</option>
-                    <option value="completed_only">Completed trades only</option>
-                    <option value="all_listed">All listed offers</option>
-                  </select>
-                  <span class="form-hint">Uses the 24h median premium to prevent outlier offers from skewing the summary.</span>
-                </div>
-                <div class="switch-row">
-                  <span class="switch-label">Include Mostro Node Health</span>
-                  <label class="switch"><input type="checkbox" id="ds-sec-health"><span class="slider"></span></label>
-                </div>
-
-                <div class="form-group">
-                  <label for="ds-closing-mode">Closing Message Mode</label>
-                  <select id="ds-closing-mode">
-                    <option value="none">None</option>
-                    <option value="fixed">Fixed custom message</option>
-                    <option value="random">Random from pool</option>
+                  <select id="ds-preview-lang" style="width: auto;">
+                    <option value="EN">English</option>
+                    <option value="ES">Español</option>
                   </select>
                 </div>
-
-                <div class="form-group" id="ds-fixed-group" style="display: none;">
-                  <label for="ds-closing-msg">Custom Closing Message</label>
-                  <input type="text" id="ds-closing-msg" placeholder="Stay humble, stack sats! ⚡">
-                </div>
-
-                <div class="form-group" id="ds-random-group" style="display: none;">
-                  <label for="ds-random-msgs">Random Messages (one per line)</label>
-                  <textarea id="ds-random-msgs" rows="4"></textarea>
-                </div>
-
-                <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-                  <button class="btn btn-primary btn-sm" id="save-summary-btn">Save Summary Settings</button>
-                  <button class="btn btn-secondary btn-sm" id="test-summary-btn">Send Test Summary Now</button>
-                </div>
+                <div class="console-box" id="ds-preview-box">Loading preview...</div>
               </div>
             </div>
+          </div>
 
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h2 class="card-title">Live Message Preview</h2>
-                  <p class="card-subtitle">Preview updates as you toggle sections</p>
+          <div class="subtab-panel" id="summary-subtab-periodic">
+            <div class="grid-2">
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="card-title">Periodic Trade Reports</h2>
+                    <p class="card-subtitle">Calendar-aligned settled trade recaps (Mon–Sun, calendar month, Q1–Q4). Routes opt in individually.</p>
+                  </div>
                 </div>
-                <select id="ds-preview-lang" style="width: auto;">
-                  <option value="EN">English</option>
-                  <option value="ES">Español</option>
-                </select>
+
+                <div class="list-stack">
+                  <div class="metrics-grid">
+                    <div class="switch-row">
+                      <span class="switch-label">Weekly (Mon)</span>
+                      <label class="switch"><input type="checkbox" id="ps-weekly"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">Monthly (1st)</span>
+                      <label class="switch"><input type="checkbox" id="ps-monthly"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">Quarterly (Q1–Q4)</span>
+                      <label class="switch"><input type="checkbox" id="ps-quarterly"><span class="slider"></span></label>
+                    </div>
+                  </div>
+
+                  <div class="form-grid">
+                    <div class="form-group">
+                      <label for="ps-time">Send Time (24h)</label>
+                      <input type="time" id="ps-time" value="10:00">
+                    </div>
+                    <div class="form-group">
+                      <label for="ps-timezone">Timezone</label>
+                      <select id="ps-timezone"></select>
+                    </div>
+                    <div class="form-group">
+                      <label for="ps-format">Default Format</label>
+                      <select id="ps-format">
+                        <option value="infographic">Infographic PNG (4:5) + Caption</option>
+                        <option value="text">Text Only</option>
+                      </select>
+                    </div>
+                    <div class="form-group">
+                      <label for="ps-max-currencies">Top Currencies</label>
+                      <input type="number" id="ps-max-currencies" min="1" max="5" value="3">
+                    </div>
+                  </div>
+
+                  <div class="form-grid">
+                    <div class="form-group">
+                      <label for="ps-node-scope">Node Scope</label>
+                      <select id="ps-node-scope">
+                        <option value="route">Use Route / Selected Nodes</option>
+                        <option value="specific">Pin to Specific Node</option>
+                      </select>
+                      <span class="form-hint">Single-node setups auto-use that node's name &amp; Nostr icon.</span>
+                    </div>
+                    <div class="form-group" id="ps-specific-node-group" style="display: none;">
+                      <label for="ps-specific-node">Specific Mostro Node</label>
+                      <select id="ps-specific-node"></select>
+                    </div>
+                  </div>
+
+                  <div class="section-divider">Branding &amp; Node Icon</div>
+                  <div class="form-grid">
+                    <div class="form-group">
+                      <label for="ps-brand-title">Card Title (optional)</label>
+                      <input type="text" id="ps-brand-title" maxlength="80" placeholder="Auto (Mostro node name)">
+                    </div>
+                    <div class="form-group">
+                      <label for="ps-brand-subtitle">Subtitle (optional)</label>
+                      <input type="text" id="ps-brand-subtitle" maxlength="120" placeholder="P2P Bitcoin · Lightning over Nostr">
+                    </div>
+                    <div class="form-group">
+                      <label for="ps-brand-footer">Footer Text</label>
+                      <input type="text" id="ps-brand-footer" maxlength="120" placeholder="Powered by Mostrifier">
+                    </div>
+                    <div class="form-group">
+                      <label for="ps-icon-mode">Node Icon</label>
+                      <select id="ps-icon-mode">
+                        <option value="auto">Auto (Custom → Node Nostr Picture → Default)</option>
+                        <option value="custom">Custom Uploaded Icon</option>
+                        <option value="default">Built-in Mostrifier Icon</option>
+                        <option value="none">No Icon</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="form-group">
+                    <label>Custom Icon Upload (PNG/JPEG, max 256 KB)</label>
+                    <div class="icon-upload-row">
+                      <input type="file" id="ps-icon-file" accept="image/png,image/jpeg" style="max-width: 240px;">
+                      <button class="btn btn-secondary btn-sm" id="ps-icon-upload-btn" type="button">Upload Icon</button>
+                      <button class="btn btn-danger btn-sm" id="ps-icon-remove-btn" type="button" style="display: none;">Remove Custom Icon</button>
+                      <span class="chip" id="ps-icon-status">Using Auto</span>
+                    </div>
+                  </div>
+
+                  <div class="section-divider">Metrics &amp; Sections</div>
+                  <div class="metrics-grid">
+                    <div class="switch-row">
+                      <span class="switch-label">Total Volume</span>
+                      <label class="switch"><input type="checkbox" id="ps-m-volume"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">Completed Trades</span>
+                      <label class="switch"><input type="checkbox" id="ps-m-trades"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">Avg Trade Size</span>
+                      <label class="switch"><input type="checkbox" id="ps-m-avg-size"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">Median Trade Size</span>
+                      <label class="switch"><input type="checkbox" id="ps-m-med-size"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">Avg Trades / Day</span>
+                      <label class="switch"><input type="checkbox" id="ps-m-per-day"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">Premium</span>
+                      <label class="switch"><input type="checkbox" id="ps-m-premium"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">Completion Rate (taken)</span>
+                      <label class="switch"><input type="checkbox" id="ps-m-completion"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">Order Fill Rate (listed)</span>
+                      <label class="switch"><input type="checkbox" id="ps-m-fill"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">vs. Previous Period %</span>
+                      <label class="switch"><input type="checkbox" id="ps-m-comparison"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">Volume Bar Chart</span>
+                      <label class="switch"><input type="checkbox" id="ps-m-chart"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">Buy / Sell Split</span>
+                      <label class="switch"><input type="checkbox" id="ps-m-split"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">Node Uptime %</span>
+                      <label class="switch"><input type="checkbox" id="ps-m-health"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">All-Time Traded</span>
+                      <label class="switch"><input type="checkbox" id="ps-m-alltime"><span class="slider"></span></label>
+                    </div>
+                  </div>
+
+                  <div class="form-grid">
+                    <div class="form-group">
+                      <label for="ps-premium-stat">Premium Statistic</label>
+                      <select id="ps-premium-stat">
+                        <option value="median">Median (resistant to outliers)</option>
+                        <option value="average">Average (mean)</option>
+                      </select>
+                    </div>
+                    <div class="form-group">
+                      <label for="ps-closing-mode">Closing Message Mode</label>
+                      <select id="ps-closing-mode">
+                        <option value="none">None</option>
+                        <option value="fixed">Fixed custom message</option>
+                        <option value="random">Random from pool</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="form-group" id="ps-fixed-group" style="display: none;">
+                    <label for="ps-closing-msg">Custom Closing Message</label>
+                    <input type="text" id="ps-closing-msg" placeholder="Stack sats P2P with Mostro ⚡">
+                  </div>
+                  <div class="form-group" id="ps-random-group" style="display: none;">
+                    <label for="ps-random-msgs">Random Messages (one per line)</label>
+                    <textarea id="ps-random-msgs" rows="3"></textarea>
+                  </div>
+
+                  <div class="metrics-grid">
+                    <div class="switch-row">
+                      <span class="switch-label">Skip Empty Periods (0 trades)</span>
+                      <label class="switch"><input type="checkbox" id="ps-skip-empty"><span class="slider"></span></label>
+                    </div>
+                    <div class="switch-row">
+                      <span class="switch-label">Pin Report in Chat</span>
+                      <label class="switch"><input type="checkbox" id="ps-pin"><span class="slider"></span></label>
+                    </div>
+                  </div>
+
+                  <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                    <button class="btn btn-primary btn-sm" id="save-periodic-btn">Save Periodic Settings</button>
+                    <button class="btn btn-secondary btn-sm" id="test-periodic-btn">Send Test Report Now</button>
+                  </div>
+                </div>
               </div>
-              <div class="console-box" id="ds-preview-box">Loading preview...</div>
+
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="card-title">Live Report Preview</h2>
+                    <p class="card-subtitle" id="ps-preview-meta">4:5 optimized PNG-8 infographic</p>
+                  </div>
+                  <div class="preview-toolbar-group">
+                    <select id="ps-preview-period" style="width: auto;">
+                      <option value="weekly">Weekly</option>
+                      <option value="monthly">Monthly</option>
+                      <option value="quarterly">Quarterly</option>
+                    </select>
+                    <select id="ps-preview-lang" style="width: auto;">
+                      <option value="EN">English</option>
+                      <option value="ES">Español</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div class="infographic-preview-wrap">
+                  <div class="preview-toolbar">
+                    <label style="display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-muted); cursor: pointer;">
+                      <input type="checkbox" id="ps-preview-sample" checked>
+                      <span>Use sample data (for layout preview)</span>
+                    </label>
+                    <button class="btn btn-secondary btn-sm" id="ps-download-png-btn" type="button" disabled>Download PNG</button>
+                  </div>
+
+                  <div class="infographic-preview-frame" id="ps-preview-img-frame">
+                    <img id="ps-preview-img" alt="Periodic summary infographic preview" style="display: none;">
+                    <span id="ps-preview-placeholder" style="color: var(--text-muted); font-size: 13px;">Generating preview...</span>
+                  </div>
+
+                  <div>
+                    <div class="form-hint" id="ps-preview-caption-label" style="margin-bottom: 6px;">Accompanying caption</div>
+                    <div class="console-box" id="ps-preview-text-box" style="min-height: 90px; max-height: 260px;">Loading preview...</div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </section>
@@ -958,9 +1206,32 @@
         <span class="switch-label">Include hashtags (e.g. #BUYUSD, #SELLPYG)</span>
         <label class="switch"><input type="checkbox" id="rm-include-hashtags"><span class="slider"></span></label>
       </div>
-      <div class="switch-row">
-        <span class="switch-label">Receive Daily Summary on this route</span>
-        <label class="switch"><input type="checkbox" id="rm-daily-summary" checked><span class="slider"></span></label>
+      <div class="section-divider">Summaries</div>
+      <div class="metrics-grid">
+        <div class="switch-row">
+          <span class="switch-label">Daily Summary</span>
+          <label class="switch"><input type="checkbox" id="rm-daily-summary" checked><span class="slider"></span></label>
+        </div>
+        <div class="switch-row">
+          <span class="switch-label">Weekly Report</span>
+          <label class="switch"><input type="checkbox" id="rm-weekly-summary"><span class="slider"></span></label>
+        </div>
+        <div class="switch-row">
+          <span class="switch-label">Monthly Report</span>
+          <label class="switch"><input type="checkbox" id="rm-monthly-summary"><span class="slider"></span></label>
+        </div>
+        <div class="switch-row">
+          <span class="switch-label">Quarterly Report</span>
+          <label class="switch"><input type="checkbox" id="rm-quarterly-summary"><span class="slider"></span></label>
+        </div>
+      </div>
+      <div class="form-group" id="rm-periodic-format-group" style="display: none;">
+        <label for="rm-periodic-format">Periodic Report Format Override</label>
+        <select id="rm-periodic-format">
+          <option value="default">Use Global Default</option>
+          <option value="infographic">Infographic PNG (4:5) + Caption</option>
+          <option value="text">Text Only</option>
+        </select>
       </div>
       <div class="switch-row">
         <span class="switch-label">Route Enabled</span>

@@ -127,7 +127,8 @@ export class ConfigStore extends EventEmitter {
         routeWhatsApp: process.env.TOR_ROUTE_WHATSAPP === 'true'
       },
       linkShortener: {},
-      dailySummary: {}
+      dailySummary: {},
+      periodicSummary: {}
     });
   }
 
@@ -200,12 +201,38 @@ export class ConfigStore extends EventEmitter {
               ? { ...this.config.dailySummary.sections, ...patch.dailySummary.sections }
               : this.config.dailySummary.sections
           }
-        : this.config.dailySummary
+        : this.config.dailySummary,
+      periodicSummary: patch.periodicSummary
+        ? {
+            ...this.config.periodicSummary,
+            ...patch.periodicSummary,
+            periods: patch.periodicSummary.periods
+              ? { ...this.config.periodicSummary.periods, ...patch.periodicSummary.periods }
+              : this.config.periodicSummary.periods,
+            branding: patch.periodicSummary.branding
+              ? { ...this.config.periodicSummary.branding, ...patch.periodicSummary.branding }
+              : this.config.periodicSummary.branding,
+            metrics: patch.periodicSummary.metrics
+              ? { ...this.config.periodicSummary.metrics, ...patch.periodicSummary.metrics }
+              : this.config.periodicSummary.metrics
+          }
+        : this.config.periodicSummary
     };
 
-    // Normalize any npubs passed into selectedNodes or route.nodes
+    // Normalize any npubs passed into selectedNodes, periodicSummary.specificNode, or route.nodes
     if (merged.selectedNodes) {
       merged.selectedNodes = normalizeNodeList(merged.selectedNodes);
+    }
+
+    if (merged.periodicSummary?.specificNode) {
+      const normalized = normalizePubkey(merged.periodicSummary.specificNode);
+      if (!normalized) {
+        throw new Error('Invalid Mostro node pubkey or npub for periodic summary');
+      }
+      merged.periodicSummary = {
+        ...merged.periodicSummary,
+        specificNode: normalized
+      };
     }
 
     if (merged.routes) {
