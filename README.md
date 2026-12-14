@@ -4,7 +4,34 @@
 
 # Mostrifier
 
-Real-time [Mostro](https://mostro.network) P2P order book notifier over Nostr (NIP-69) with parallel **WhatsApp**, **Telegram**, and **Signal** delivery, designed to run lightly alongside a Mostro node on a VPS, on **Umbrel**, or on **Start9 (StartOS)**.
+Real-time [Mostro](https://mostro.network) P2P order book notifier over Nostr (NIP-69) with parallel **WhatsApp**, **Telegram**, and **Signal** delivery, scheduled **Daily** and **Weekly / Monthly / Quarterly** trade summaries (with ~40 KB PNG-8 infographics), optional link shortening, and outbound Tor support. Designed to run lightly alongside a Mostro node on a VPS, on **Umbrel**, or on **Start9 (StartOS)**.
+
+---
+
+## Screenshots
+
+<p align="center">
+  <img src="./assets/screenshots/ui-overview.png" alt="Mostrifier Dashboard Overview" width="100%" />
+</p>
+
+<details>
+<summary><strong>More screenshots: Routing Rules &amp; Periodic Summary Builder</strong></summary>
+<br />
+<p align="center">
+  <img src="./assets/screenshots/ui-routes.png" alt="Mostrifier Routes &amp; Alerts" width="100%" />
+</p>
+<p align="center">
+  <img src="./assets/screenshots/ui-summaries-periodic.png" alt="Mostrifier Periodic Summaries Live Preview" width="100%" />
+</p>
+</details>
+
+### Periodic Trade Summary Infographics (Dark &amp; Light)
+
+<p align="center">
+  <img src="./assets/screenshots/periodic-summary-dark.png" alt="Weekly Trade Summary Infographic — Dark Theme" width="46%" />
+  &nbsp;&nbsp;
+  <img src="./assets/screenshots/periodic-summary-light.png" alt="Weekly Trade Summary Infographic — Light Theme" width="46%" />
+</p>
 
 ---
 
@@ -13,15 +40,16 @@ Real-time [Mostro](https://mostro.network) P2P order book notifier over Nostr (N
 - **Live Nostr Subscriptions + Reconciliation:** Subscribes to NIP-69 order events (`kind: 38383`) across Nostr relays with signature verification, deterministic `created_at`/event-ID conflict resolution, local filter enforcement, bounded relay traffic, and NIP-40 expiration handling.
 - **Multi-Node Discovery & Pinning:** Discovers Mostro nodes (`kind: 38385`, `kind: 0`, `kind: 38389`, `kind: 10002` NIP-65 relays) and supports explicit `npub` pinning. The secure default is selected-node mode; an empty selection monitors nothing.
 - **Parallel Multi-Channel Architecture:**
-  - **WhatsApp (Baileys):** Free Linked-Device QR authentication over pure WebSocket — **no Chromium/Puppeteer**, **no paid WhatsApp Business API**, ~50 MB RAM footprint. Supports groups (with live group picker), contacts, delete-for-everyone, and message pinning.
-  - **Telegram (grammY):** Supports channels, groups, and direct chats with inline **Buy/Sell on Mostro** deep-link buttons, auto-deletion, and pinning.
-  - **Signal (`signal-cli-rest-api`):** End-to-end encrypted alerts to Signal groups (with live group picker) and contacts, in-app Linked-Device QR pairing, and automatic remote-delete for inactive orders. Runs as an opt-in Docker Compose sidecar (`--profile signal`) on VPS or connects to any existing `signal-cli-rest-api` instance.
+  - **WhatsApp (Baileys):** Free Linked-Device QR authentication over pure WebSocket — **no Chromium/Puppeteer**, **no paid WhatsApp Business API**, ~50 MB RAM footprint. Supports groups (with live group picker), contacts, image attachments, delete-for-everyone, and message pinning.
+  - **Telegram (grammY):** Supports channels, groups, and direct chats with inline **Buy/Sell on Mostro** deep-link buttons, photo reports, auto-deletion, and pinning.
+  - **Signal (`signal-cli-rest-api`):** End-to-end encrypted alerts to Signal groups (with live group picker) and contacts, in-app Linked-Device QR pairing, image attachments, and automatic remote-delete for inactive orders. Runs as an opt-in Docker Compose sidecar (`--profile signal`) on VPS or connects to any existing `signal-cli-rest-api` instance.
   - **Extensible Interface:** Clean `NotificationChannel` contract so additional channels (e.g., Nostr DMs) can be added without modifying routing or Nostr core logic.
-- **Per-Channel / Per-Currency Routing:** Route specific currencies, Mostro nodes, order sides (`buy`/`sell`/`all`), languages (`EN`/`ES`), and customizable `mostro:` order deep links to different WhatsApp groups, Telegram channels, and Signal groups/contacts in parallel.
+- **Per-Channel / Per-Currency Routing:** Route specific currencies, Mostro nodes, order sides (`buy`/`sell`/`all`), languages (`EN`/`ES`), optional hashtags, and customizable `mostro:` order deep links to different WhatsApp groups, Telegram channels, and Signal groups/contacts in parallel.
 - **Optional Order Link Shortener:** Keep WhatsApp & Signal messages clean by shortening long `mostro.network` deep links via Mostrifier's built-in `/o/:code` redirector (SQLite-backed, zero click-IP logging, auto-expiring, expose only `/o/*` on your own domain), an optional external shortener API (self-hosted Shlink / YOURLS / custom endpoint, or `is.gd` with explicit privacy disclaimer), or the zero-VPS stateless Cloudflare Worker template in `deploy/cloudflare-worker/`.
 - **Outbound Tor (`SOCKS5H`) Proxy Support:** Fail-closed outbound Tor routing configurable in **Settings → Tor Proxy** (or via `TOR_ENABLED`/`TOR_PROXY`), with per-target toggles for Nostr relays (including `.onion` relays), Yadio prices, Telegram, and optional WhatsApp, plus a built-in connectivity test against `check.torproject.org`. Runs with an opt-in Docker Compose sidecar (`--profile tor`) or any existing Tor daemon.
 - **Auto-Delete Inactive Orders:** Automatically deletes order messages across every channel where they were posted as soon as an order is taken, canceled, or expired (preserves messages if relays are temporarily unreachable).
 - **Daily Summary Reports:** Timezone-aware scheduled reports filtered to your selected nodes, with BTC prices (from explicitly selected Mostro `kind: 30078` publishers with Yadio fallback), 24h price movement, top currencies by 24h volume (default cap 3, configurable), configurable median premiums (completed trades with listed fallback, completed trades only, or all listed offers), Mostro node health, and configurable closing messages.
+- **Weekly, Monthly & Quarterly Trade Summaries (Opt-In):** Scheduled settled-trade reports delivered as lightweight 4:5 (`900×1125`) **PNG-8 infographics (~40 KB, zero Chromium)** or text-only messages across Telegram, WhatsApp, and Signal. Includes dark & light card themes, customizable branding & drag-and-drop node icon upload (with automatic Nostr `kind: 0` icon fallback), 13 individually configurable metrics, 400-day trade history with exact all-time cumulative totals (`since <Month Year>`), per-route opt-in/format overrides, and a live preview builder.
 - **Mostro-Aligned Web UI:** Dark-first interface matching the official Mostro App & `mostro.network` design language (`#12161F` / `#1A2030` / `#92D64F` lime accent, Outfit/Manrope/JetBrains Mono fonts) with a dark/light theme toggle.
 
 ---
@@ -144,18 +172,18 @@ Open `http://127.0.0.1:12598` to create your dashboard password on first run (yo
 src/
 ├── index.ts                     # Composition root & graceful shutdown
 ├── config/                      # Zod config schema & SQLite-backed store
-├── storage/                     # SQLite (WAL) repos for orders, sent messages, nodes & 24h stats
+├── storage/                     # SQLite (WAL) repos for orders, sent messages, nodes, short links & 400-day/all-time stats
 ├── nostr/                       # NIP-69 parser, WebSocket relay pool, live monitor, mock monitor
 ├── pricing/                     # Mostro kind 30078 rates + Yadio fallback
 ├── routing/                     # Pure rule matcher + parallel fan-out dispatcher & deletion retries
-├── formatting/                  # EN/ES WhatsApp markdown & Telegram HTML order/summary formatters
+├── formatting/                  # EN/ES order/summary formatters + Resvg/UPNG-8 infographic renderer & Outfit fonts
 ├── channels/
-│   ├── types.ts                 # Unified NotificationChannel interface
+│   ├── types.ts                 # Unified NotificationChannel interface (text + image attachments)
 │   ├── registry.ts              # Parallel channel lifecycle manager
 │   ├── whatsapp/baileysChannel.ts
 │   ├── telegram/telegramChannel.ts
 │   └── signal/signalChannel.ts
-├── scheduler/dailySummary.ts    # Timezone-aware daily summary scheduler
+├── scheduler/                   # Timezone-aware daily & weekly/monthly/quarterly summary schedulers
 └── web/                         # Authenticated Express REST + bounded SSE & Mostro-styled Web UI
 ```
 
