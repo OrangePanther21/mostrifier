@@ -2,7 +2,7 @@ manifestVersion: 1
 id: mostrifier
 category: finance
 name: Mostrifier
-version: "1.4.2"
+version: "1.4.3"
 tagline: Real-time WhatsApp, Telegram & Signal alerts for Mostro P2P orders
 description: >-
   Monitor Mostro P2P order books over Nostr (NIP-69)
@@ -40,7 +40,6 @@ permissions: []
 submitter: Orange Panther
 submission: https://github.com/getumbrel/umbrel-apps
 releaseNotes: >-
-  Version 1.4.2 - Baileys 7.2.1 WhatsApp Compatibility & Security Update
+  Version 1.4.3 - WhatsApp Desktop Infographic Aspect Ratio Fix
 
-  - Upgrade @whiskeysockets/baileys from 7.0.0 to 7.2.1 for current WhatsApp Web protocol compatibility, QR pairing companion_reg_refresh fix, stream-error handling, and v7.0.2 security fixes
-  - Forward Baileys 7.1+/7.2+ key-store clear/list/listIds methods through the generation-guarded WhatsApp auth wrapper
+  - Include explicit PNG width and height metadata on WhatsApp image sends (with PNG IHDR fallback) so WhatsApp Desktop renders 4:5 periodic summary infographics without cropping

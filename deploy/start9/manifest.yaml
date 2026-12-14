@@ -1,7 +1,7 @@
 id: mostrifier
 title: Mostrifier
-version: 1.4.2
-release-notes: Upgrade @whiskeysockets/baileys from 7.0.0 to 7.2.1 (WhatsApp Web protocol/protobuf compatibility, QR pairing refresh fix, stream-error classification, pre-key refill alignment, and v7.0.2 security fixes) and forward new key-store methods.
+version: 1.4.3
+release-notes: Include explicit PNG width and height metadata on WhatsApp image sends (with PNG IHDR fallback) so WhatsApp Desktop renders 4:5 periodic summary infographics without cropping.
 license: mit
 wrapper-repo: https://github.com/OrangePanther21/mostrifier
 upstream-repo: https://github.com/OrangePanther21/mostrifier
