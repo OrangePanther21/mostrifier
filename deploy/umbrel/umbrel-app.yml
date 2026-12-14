@@ -2,7 +2,7 @@ manifestVersion: 1
 id: mostrifier
 category: finance
 name: Mostrifier
-version: "1.3.0"
+version: "1.4.0"
 tagline: Real-time WhatsApp, Telegram & Signal alerts for Mostro P2P orders
 description: >-
   Monitor Mostro P2P order books over Nostr (NIP-69)
@@ -40,9 +40,10 @@ permissions: []
 submitter: Orange Panther
 submission: https://github.com/getumbrel/umbrel-apps
 releaseNotes: >-
-  Version 1.3.0 - Opt-in Order Link Shortener & Cleaner Alerts
+  Version 1.4.0 - Weekly, Monthly & Quarterly Trade Summaries
 
-  - Add opt-in Order Link Shortener: built-in zero-log /o/:code redirector, external API providers (Shlink, YOURLS, custom, is.gd), and a Cloudflare Worker template
-  - Make order hashtags (#BUYUSD, #SELLPYG, etc.) optional per route (off by default)
-  - Clean up order notification layout: compact "BUY/SELL Order (Node)" header without uptime clutter and remove raw UUID line from Telegram messages
-  - Harden shortener secret handling, response size caps, URL sanitization, and built-in origin validation
+  - Add optional Weekly, Monthly, and Quarterly settled-trade summaries with lightweight 4:5 PNG-8 infographics (~40 KB, zero Chromium) or text-only reports
+  - Add dark & light infographic themes, customizable branding, drag-and-drop custom icon upload, and Nostr node icon auto-detection
+  - Track 400-day trade history and atomic lifetime totals (All-Time Volume & Trades) across SQLite pruning
+  - Add unified Summaries UI with live PNG preview, 13 individual metric toggles, per-route opt-in, and format overrides
+  - Update default order deep link template to app.mostro.network

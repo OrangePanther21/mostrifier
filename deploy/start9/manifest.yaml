@@ -1,7 +1,7 @@
 id: mostrifier
 title: Mostrifier
-version: 1.3.0
-release-notes: Add opt-in Order Link Shortener (built-in /o/:code, external Shlink/YOURLS/custom/is.gd, Cloudflare Worker template), make hashtags optional per route, remove raw UUID from Telegram messages, and streamline the order header.
+version: 1.4.0
+release-notes: Add optional Weekly, Monthly, and Quarterly settled-trade summaries with lightweight 4:5 PNG-8 infographics (dark & light themes), customizable branding and drag-and-drop node icon upload, all-time cumulative stats, and per-route opt-in.
 license: mit
 wrapper-repo: https://github.com/OrangePanther21/mostrifier
 upstream-repo: https://github.com/OrangePanther21/mostrifier
