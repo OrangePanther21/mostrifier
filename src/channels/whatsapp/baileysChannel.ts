@@ -268,7 +268,21 @@ export class BaileysWhatsAppChannel extends EventEmitter implements Notification
               await state.keys.set(data);
             },
             socketForAuth
-          )
+          ),
+        ...(state.keys.clear
+          ? {
+              clear: () =>
+                this.trackCredentialWrite(
+                  generation,
+                  async () => {
+                    await state.keys.clear!();
+                  },
+                  socketForAuth
+                )
+            }
+          : {}),
+        ...(state.keys.list ? { list: state.keys.list.bind(state.keys) } : {}),
+        ...(state.keys.listIds ? { listIds: state.keys.listIds.bind(state.keys) } : {})
       };
       const sock = makeWASocket({
         ...(version ? { version } : {}),
