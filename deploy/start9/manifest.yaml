@@ -1,7 +1,7 @@
 id: mostrifier
 title: Mostrifier
-version: 1.4.0
-release-notes: Add optional Weekly, Monthly, and Quarterly settled-trade summaries with lightweight 4:5 PNG-8 infographics (dark & light themes), customizable branding and drag-and-drop node icon upload, all-time cumulative stats, and per-route opt-in.
+version: 1.4.1
+release-notes: Fix WhatsApp "Unlink / Reset Session" button visibility when a saved session is stuck disconnected/reconnecting, avoid hanging logout calls on disconnected sockets, and log real Baileys 5xx disconnect reasons instead of masked Boom text.
 license: mit
 wrapper-repo: https://github.com/OrangePanther21/mostrifier
 upstream-repo: https://github.com/OrangePanther21/mostrifier

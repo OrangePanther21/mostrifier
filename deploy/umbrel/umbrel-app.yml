@@ -2,7 +2,7 @@ manifestVersion: 1
 id: mostrifier
 category: finance
 name: Mostrifier
-version: "1.4.0"
+version: "1.4.1"
 tagline: Real-time WhatsApp, Telegram & Signal alerts for Mostro P2P orders
 description: >-
   Monitor Mostro P2P order books over Nostr (NIP-69)
@@ -40,10 +40,8 @@ permissions: []
 submitter: Orange Panther
 submission: https://github.com/getumbrel/umbrel-apps
 releaseNotes: >-
-  Version 1.4.0 - Weekly, Monthly & Quarterly Trade Summaries
+  Version 1.4.1 - WhatsApp Session Reset & Diagnostics Hotfix
 
-  - Add optional Weekly, Monthly, and Quarterly settled-trade summaries with lightweight 4:5 PNG-8 infographics (~40 KB, zero Chromium) or text-only reports
-  - Add dark & light infographic themes, customizable branding, drag-and-drop custom icon upload, and Nostr node icon auto-detection
-  - Track 400-day trade history and atomic lifetime totals (All-Time Volume & Trades) across SQLite pruning
-  - Add unified Summaries UI with live PNG preview, 13 individual metric toggles, per-route opt-in, and format overrides
-  - Update default order deep link template to app.mostro.network
+  - Show the WhatsApp "Unlink / Reset Session" button whenever a saved session exists or WhatsApp is stuck disconnected/reconnecting (not only when connected)
+  - Avoid hanging remote logout calls when resetting a disconnected WhatsApp session
+  - Log actual Baileys 5xx disconnect messages instead of masked generic Boom server error text
