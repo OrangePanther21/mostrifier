@@ -1,7 +1,7 @@
 id: mostrifier
 title: Mostrifier
-version: 1.4.1
-release-notes: Fix WhatsApp "Unlink / Reset Session" button visibility when a saved session is stuck disconnected/reconnecting, avoid hanging logout calls on disconnected sockets, and log real Baileys 5xx disconnect reasons instead of masked Boom text.
+version: 1.4.2
+release-notes: Upgrade @whiskeysockets/baileys from 7.0.0 to 7.2.1 (WhatsApp Web protocol/protobuf compatibility, QR pairing refresh fix, stream-error classification, pre-key refill alignment, and v7.0.2 security fixes) and forward new key-store methods.
 license: mit
 wrapper-repo: https://github.com/OrangePanther21/mostrifier
 upstream-repo: https://github.com/OrangePanther21/mostrifier

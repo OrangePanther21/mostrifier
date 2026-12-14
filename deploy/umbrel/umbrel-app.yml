@@ -2,7 +2,7 @@ manifestVersion: 1
 id: mostrifier
 category: finance
 name: Mostrifier
-version: "1.4.1"
+version: "1.4.2"
 tagline: Real-time WhatsApp, Telegram & Signal alerts for Mostro P2P orders
 description: >-
   Monitor Mostro P2P order books over Nostr (NIP-69)
@@ -40,8 +40,7 @@ permissions: []
 submitter: Orange Panther
 submission: https://github.com/getumbrel/umbrel-apps
 releaseNotes: >-
-  Version 1.4.1 - WhatsApp Session Reset & Diagnostics Hotfix
+  Version 1.4.2 - Baileys 7.2.1 WhatsApp Compatibility & Security Update
 
-  - Show the WhatsApp "Unlink / Reset Session" button whenever a saved session exists or WhatsApp is stuck disconnected/reconnecting (not only when connected)
-  - Avoid hanging remote logout calls when resetting a disconnected WhatsApp session
-  - Log actual Baileys 5xx disconnect messages instead of masked generic Boom server error text
+  - Upgrade @whiskeysockets/baileys from 7.0.0 to 7.2.1 for current WhatsApp Web protocol compatibility, QR pairing companion_reg_refresh fix, stream-error handling, and v7.0.2 security fixes
+  - Forward Baileys 7.1+/7.2+ key-store clear/list/listIds methods through the generation-guarded WhatsApp auth wrapper
