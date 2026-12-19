@@ -4,7 +4,7 @@
 
 # Mostrifier
 
-Real-time [Mostro](https://mostro.network) P2P order book notifier over Nostr (NIP-69) with parallel **WhatsApp**, **Telegram**, and **Signal** delivery, scheduled **Daily** and **Weekly / Monthly / Quarterly** trade summaries (with ~40 KB PNG-8 infographics), optional link shortening, and outbound Tor support. Designed to run lightly alongside a Mostro node on a VPS, on **Umbrel**, or on **Start9 (StartOS)**.
+Real-time [Mostro](https://mostro.network) P2P order book notifier over Nostr (NIP-69) with parallel **WhatsApp**, **Telegram**, and **Signal** delivery, a real-time admin **Statistics** dashboard, scheduled **Daily** and **Weekly / Monthly / Quarterly** trade summaries (with ~40 KB PNG-8 infographics), optional link shortening, and outbound Tor support. Designed to run lightly alongside a Mostro node on a VPS, on **Umbrel**, or on **Start9 (StartOS)**.
 
 ---
 
@@ -49,7 +49,8 @@ Real-time [Mostro](https://mostro.network) P2P order book notifier over Nostr (N
 - **Outbound Tor (`SOCKS5H`) Proxy Support:** Fail-closed outbound Tor routing configurable in **Settings → Tor Proxy** (or via `TOR_ENABLED`/`TOR_PROXY`), with per-target toggles for Nostr relays (including `.onion` relays), Yadio prices, Telegram, and optional WhatsApp, plus a built-in connectivity test against `check.torproject.org`. Runs with an opt-in Docker Compose sidecar (`--profile tor`) or any existing Tor daemon.
 - **Auto-Delete Inactive Orders:** Automatically deletes order messages across every channel where they were posted as soon as an order is taken, canceled, or expired (preserves messages if relays are temporarily unreachable).
 - **Daily Summary Reports:** Timezone-aware scheduled reports filtered to your selected nodes, with BTC prices (from explicitly selected Mostro `kind: 30078` publishers with Yadio fallback), 24h price movement, top currencies by 24h volume (default cap 3, configurable), configurable median premiums (completed trades with listed fallback, completed trades only, or all listed offers), Mostro node health, and configurable closing messages.
-- **Weekly, Monthly & Quarterly Trade Summaries (Opt-In):** Scheduled settled-trade reports delivered as lightweight 4:5 (`900×1125`) **PNG-8 infographics (~40 KB, zero Chromium)** or text-only messages across Telegram, WhatsApp, and Signal. Includes dark & light card themes, customizable branding & drag-and-drop node icon upload (with automatic Nostr `kind: 0` icon fallback), 13 individually configurable metrics, 400-day trade history with exact all-time cumulative totals (`since <Month Year>`), per-route opt-in/format overrides, and a live preview builder.
+- **Real-Time Admin Statistics Dashboard:** Authenticated analytics tab backed directly by SQLite with interactive filters (range presets `24h`–`1y`, `All retained`, custom dates, Mostro node, side, currencies, timezone, and BTC price overlay), volume/trades + hourly BTC price overlay chart (with trade-implied fallback), 7×24 hourly activity heatmap, Buy vs. Sell premium trend, order funnel, sortable currency breakdown & node leaderboard, live SSE updates, streaming anonymous CSV exports (timeline & per-offer), and downloadable dark/light PNG analytics cards.
+- **Weekly, Monthly & Quarterly Trade Summaries (Opt-In):** Scheduled settled-trade reports delivered as lightweight 4:5 (`900×1125`) **PNG-8 infographics (~40 KB, zero Chromium)** or text-only messages across Telegram, WhatsApp, and Signal. Includes dark & light card themes, customizable branding & drag-and-drop node icon upload (with automatic Nostr `kind: 0` icon fallback), 13 individually configurable metrics, 760-day raw trade history (enabling Year-over-Year comparisons) with exact all-time cumulative totals (`since <Month Year>`), per-route opt-in/format overrides, and a live preview builder.
 - **Mostro-Aligned Web UI:** Dark-first interface matching the official Mostro App & `mostro.network` design language (`#12161F` / `#1A2030` / `#92D64F` lime accent, Outfit/Manrope/JetBrains Mono fonts) with a dark/light theme toggle.
 
 ---
@@ -172,7 +173,7 @@ Open `http://127.0.0.1:12598` to create your dashboard password on first run (yo
 src/
 ├── index.ts                     # Composition root & graceful shutdown
 ├── config/                      # Zod config schema & SQLite-backed store
-├── storage/                     # SQLite (WAL) repos for orders, sent messages, nodes, short links & 400-day/all-time stats
+├── storage/                     # SQLite (WAL) repos for orders, sent messages, nodes, short links & 760-day/all-time stats
 ├── nostr/                       # NIP-69 parser, WebSocket relay pool, live monitor, mock monitor
 ├── pricing/                     # Mostro kind 30078 rates + Yadio fallback
 ├── routing/                     # Pure rule matcher + parallel fan-out dispatcher & deletion retries
