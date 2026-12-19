@@ -24,6 +24,7 @@ import {
 import { ConfigStore, normalizePubkey, pubkeyToNpub } from '../config/store.js';
 import { DEFAULT_RANDOM_CLOSING_MESSAGES } from '../formatting/closingMessages.js';
 import { renderPeriodicInfographicPng } from '../formatting/infographicRenderer.js';
+import { renderStatsCardPng } from '../formatting/statsCardRenderer.js';
 import {
   buildSamplePeriodStats,
   formatPeriodicSummary,
@@ -36,10 +37,14 @@ import { sanitizeRelayUrl } from '../nostr/parser.js';
 import { PriceService } from '../pricing/priceService.js';
 import { DailySummaryScheduler, resolveAllowedNodes } from '../scheduler/dailySummary.js';
 import { PeriodicSummaryScheduler } from '../scheduler/periodicSummary.js';
-import { getCompletedPeriodWindow } from '../scheduler/periodWindows.js';
+import {
+  buildDashboardWindow,
+  getCompletedPeriodWindow,
+  InvalidDashboardRangeError
+} from '../scheduler/periodWindows.js';
 import { OrderRepository } from '../storage/orderRepo.js';
 import { ShortLinkRepository } from '../storage/shortLinkRepo.js';
-import { StatsRepository } from '../storage/statsRepo.js';
+import { DashboardSideFilter, StatsRepository } from '../storage/statsRepo.js';
 import { IconLoader } from '../utils/iconLoader.js';
 import {
   LinkShortenerService,
@@ -70,6 +75,22 @@ function parseStringArrayJson(raw: string | null): string[] {
   } catch {
     return [];
   }
+}
+
+function csvCell(value: string | number | boolean | null | undefined): string {
+  if (value === null || value === undefined) return '';
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : '';
+  }
+  if (typeof value === 'boolean') {
+    return value ? 'true' : 'false';
+  }
+  const raw = String(value);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\r\n]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
 }
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MAX_SSE_CLIENTS = 20;
@@ -138,6 +159,8 @@ export class WebServer {
   private server: http.Server | null = null;
   private sseClients = new Map<Response, SSEClient>();
   private sockets = new Set<Socket>();
+  private statsBroadcastTimer: NodeJS.Timeout | null = null;
+  private statsChangedListener: ((detail: Record<string, unknown>) => void) | null = null;
   private readonly host: string;
   private readonly port: number;
   private readonly authStore: AuthStore;
@@ -283,6 +306,14 @@ export class WebServer {
     logger.on('log', (entry: LogEntry) => {
       this.broadcastSSE('log', entry);
     });
+    this.statsChangedListener = (detail: Record<string, unknown>) => {
+      if (this.statsBroadcastTimer) return;
+      this.statsBroadcastTimer = setTimeout(() => {
+        this.statsBroadcastTimer = null;
+        this.broadcastSSE('stats', { updatedAt: Date.now(), ...detail });
+      }, 1500);
+    };
+    this.deps.statsRepo.on('changed', this.statsChangedListener);
   }
 
   private sanitizeConfigForApi(cfg: AppConfig): Record<string, unknown> {
@@ -320,6 +351,154 @@ export class WebServer {
         ...cfg.periodicSummary,
         hasCustomIcon: this.iconLoader.hasCustomIcon()
       }
+    };
+  }
+
+  private parseStatsScope(req: Request) {
+    const cfg = this.deps.configStore.get();
+    const q = req.query;
+    const range = typeof q.range === 'string' ? q.range.trim().toLowerCase() : '7d';
+    const from = typeof q.from === 'string' ? q.from.trim() : undefined;
+    const to = typeof q.to === 'string' ? q.to.trim() : undefined;
+    const tzParam = typeof q.tz === 'string' ? q.tz.trim() : '';
+    const timezone = tzParam || cfg.periodicSummary.timezone || cfg.dailySummary.timezone || 'UTC';
+    const nodeParam = typeof q.node === 'string' ? q.node.trim() : 'monitored';
+    const sideParam = typeof q.side === 'string' ? q.side.trim().toLowerCase() : 'all';
+    const side: DashboardSideFilter = sideParam === 'buy' || sideParam === 'sell' ? sideParam : 'all';
+
+    const currenciesRaw = typeof q.currencies === 'string' ? q.currencies : '';
+    const currencies = Array.from(
+      new Set(
+        currenciesRaw
+          .split(',')
+          .map((c) => c.trim().toUpperCase())
+          .filter((c) => /^[A-Z0-9]{2,16}$/.test(c))
+      )
+    );
+
+    const priceCurrencyParam = typeof q.priceCurrency === 'string' ? q.priceCurrency.trim().toUpperCase() : '';
+    const priceCurrency =
+      /^[A-Z0-9]{2,16}$/.test(priceCurrencyParam)
+        ? priceCurrencyParam
+        : currencies.length === 1
+          ? currencies[0]
+          : 'USD';
+
+    let allowedNodes: string[] | undefined;
+    let scopeLabel = 'All Nodes';
+    const nodesByPubkey = new Map(this.deps.orderRepo.listNodes().map((n) => [n.pubkey, n]));
+
+    const describeMonitoredNodes = (nodes: string[] | undefined): string => {
+      if (nodes === undefined) return 'All Nodes';
+      if (nodes.length === 0) return 'No monitored nodes selected';
+      if (nodes.length === 1) {
+        const single = nodesByPubkey.get(nodes[0]);
+        return single?.name || `${pubkeyToNpub(nodes[0]).slice(0, 14)}…`;
+      }
+      return `${nodes.length} Monitored Nodes`;
+    };
+
+    if (nodeParam === 'all') {
+      allowedNodes = undefined;
+      scopeLabel = 'All Discovered Nodes';
+    } else if (nodeParam === 'monitored' || !nodeParam) {
+      allowedNodes = resolveAllowedNodes(cfg);
+      scopeLabel = describeMonitoredNodes(allowedNodes);
+    } else {
+      const hex = normalizePubkey(nodeParam);
+      if (hex) {
+        allowedNodes = [hex];
+        const single = nodesByPubkey.get(hex);
+        scopeLabel = single?.name || `${pubkeyToNpub(hex).slice(0, 14)}…`;
+      } else {
+        allowedNodes = resolveAllowedNodes(cfg);
+        scopeLabel = describeMonitoredNodes(allowedNodes);
+      }
+    }
+
+    if (currencies.length > 0) {
+      scopeLabel += ` · ${currencies.slice(0, 4).join(', ')}${currencies.length > 4 ? '…' : ''}`;
+    }
+    if (side !== 'all') {
+      scopeLabel += ` · ${side.toUpperCase()} only`;
+    }
+
+    const currencyFilter = currencies.length > 0 ? currencies : undefined;
+    const now = new Date();
+    const firstOfferMs =
+      range === 'all'
+        ? this.deps.statsRepo.getEarliestRetainedOfferMs({
+            allowedNodes,
+            currencies: currencyFilter,
+            side
+          })
+        : null;
+
+    const window = buildDashboardWindow({
+      range,
+      from,
+      to,
+      timezone,
+      firstOfferMs,
+      now
+    });
+
+    return {
+      window,
+      allowedNodes,
+      currencies,
+      currencyFilter,
+      side,
+      priceCurrency,
+      scopeLabel,
+      nodesByPubkey,
+      nowMs: now.getTime()
+    };
+  }
+
+  private resolveStatsQuery(req: Request) {
+    const scope = this.parseStatsScope(req);
+    const { window, allowedNodes, currencyFilter, side, priceCurrency, nodesByPubkey, nowMs } = scope;
+
+    const stats = this.deps.statsRepo.getDashboardStats({
+      startMs: window.startMs,
+      endMs: window.endMs,
+      prevStartMs: window.prevStartMs,
+      prevEndMs: window.prevEndMs,
+      buckets: window.buckets,
+      timezone: window.timezone,
+      allowedNodes,
+      currencies: currencyFilter,
+      side,
+      priceCurrency
+    });
+
+    const liveBtcPrice = this.deps.priceService.getCachedBtcPrice(priceCurrency);
+    // Only backfill the final bucket with the live cached BTC price when the selected window itself covers `now`.
+    const windowIncludesNow = window.startMs <= nowMs && window.endMs >= nowMs - 60_000;
+    if (windowIncludesNow && liveBtcPrice !== null && liveBtcPrice > 0 && stats.timeline.length > 0) {
+      const last = stats.timeline[stats.timeline.length - 1];
+      if (last.btcPrice === null && nowMs >= last.startMs && nowMs <= last.endMs) {
+        last.btcPrice = Math.round(liveBtcPrice * 100) / 100;
+        if (stats.priceSource === 'none') stats.priceSource = 'live';
+        else if (stats.priceSource !== 'live') stats.priceSource = 'mixed';
+      }
+    }
+
+    const byNodeNamed = stats.byNode.map((n) => {
+      const info = nodesByPubkey.get(n.pubkey);
+      return {
+        ...n,
+        name: info?.name || `${pubkeyToNpub(n.pubkey).slice(0, 14)}…`,
+        npub: info?.npub || pubkeyToNpub(n.pubkey)
+      };
+    });
+
+    return {
+      ...scope,
+      stats,
+      byNodeNamed,
+      liveBtcPrice
     };
   }
 
@@ -1194,6 +1373,183 @@ export class WebServer {
       }
     );
 
+    // Real-time Statistics Dashboard API (authenticated admins only)
+    this.app.get('/api/stats/dashboard', (req: Request, res: Response) => {
+      try {
+        const resolved = this.resolveStatsQuery(req);
+        res.json({
+          generatedAt: Date.now(),
+          range: resolved.window.range,
+          rangeLabel: resolved.window.rangeLabel,
+          granularity: resolved.window.granularity,
+          scopeLabel: resolved.scopeLabel,
+          liveBtcPrice: resolved.liveBtcPrice,
+          ...resolved.stats,
+          byNode: resolved.byNodeNamed
+        });
+      } catch (err) {
+        if (err instanceof InvalidDashboardRangeError) {
+          res.status(400).json({ error: err.message });
+          return;
+        }
+        throw err;
+      }
+    });
+
+    this.app.get(
+      '/api/stats/export.csv',
+      this.security.expensiveRateLimit,
+      (req: Request, res: Response) => {
+        const mode = typeof req.query.mode === 'string' ? req.query.mode.trim().toLowerCase() : 'timeline';
+        const stamp = new Date().toISOString().slice(0, 10);
+
+        if (mode === 'offers') {
+          let scope: ReturnType<WebServer['parseStatsScope']>;
+          try {
+            scope = this.parseStatsScope(req);
+          } catch (err) {
+            if (err instanceof InvalidDashboardRangeError) {
+              res.status(400).json({ error: err.message });
+              return;
+            }
+            throw err;
+          }
+          const safeRange = scope.window.range.replace(/[^a-z0-9_-]/gi, '');
+          const filename = `mostrifier-offers-${safeRange}-${stamp}.csv`;
+          res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+          res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+          res.write(
+            [
+              'event_time_iso',
+              'settled_at_iso',
+              'node_name',
+              'node_pubkey',
+              'currency',
+              'side',
+              'status',
+              'was_taken',
+              'volume_sats',
+              'fiat_amount',
+              'premium_pct'
+            ].join(',') + '\r\n'
+          );
+          for (const row of this.deps.statsRepo.iterateOffersForExport({
+            startMs: scope.window.startMs,
+            endMs: scope.window.endMs,
+            allowedNodes: scope.allowedNodes,
+            currencies: scope.currencyFilter,
+            side: scope.side
+          })) {
+            const nodeName = scope.nodesByPubkey.get(row.nodePubkey)?.name || '';
+            res.write(
+              [
+                csvCell(new Date(row.eventTimeMs).toISOString()),
+                csvCell(row.settledAtMs ? new Date(row.settledAtMs).toISOString() : ''),
+                csvCell(nodeName),
+                csvCell(row.nodePubkey),
+                csvCell(row.currency),
+                csvCell(row.side),
+                csvCell(row.status),
+                csvCell(row.wasTaken),
+                csvCell(row.volumeSats),
+                csvCell(row.fiatAmount),
+                csvCell(row.premium)
+              ].join(',') + '\r\n'
+            );
+          }
+          res.end();
+          return;
+        }
+
+        let resolved: ReturnType<WebServer['resolveStatsQuery']>;
+        try {
+          resolved = this.resolveStatsQuery(req);
+        } catch (err) {
+          if (err instanceof InvalidDashboardRangeError) {
+            res.status(400).json({ error: err.message });
+            return;
+          }
+          throw err;
+        }
+
+        const safeRange = resolved.window.range.replace(/[^a-z0-9_-]/gi, '');
+        const filename = `mostrifier-stats-${safeRange}-${stamp}.csv`;
+        const lines: string[] = [
+          [
+            'bucket_label',
+            'bucket_start_iso',
+            'bucket_end_iso',
+            'settled_trades',
+            'buy_trades',
+            'sell_trades',
+            'listed_orders',
+            'volume_sats',
+            'buy_volume_sats',
+            'sell_volume_sats',
+            'median_premium_pct',
+            'buy_median_premium_pct',
+            'sell_median_premium_pct',
+            `btc_price_${resolved.priceCurrency}`
+          ].join(',')
+        ];
+        for (const b of resolved.stats.timeline) {
+          lines.push(
+            [
+              csvCell(b.label),
+              csvCell(new Date(b.startMs).toISOString()),
+              csvCell(new Date(b.endMs).toISOString()),
+              csvCell(b.trades),
+              csvCell(b.buyTrades),
+              csvCell(b.sellTrades),
+              csvCell(b.listedCount),
+              csvCell(b.volumeSats),
+              csvCell(b.buyVolumeSats),
+              csvCell(b.sellVolumeSats),
+              csvCell(b.medianPremium),
+              csvCell(b.buyMedianPremium),
+              csvCell(b.sellMedianPremium),
+              csvCell(b.btcPrice)
+            ].join(',')
+          );
+        }
+
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        res.send(`${lines.join('\r\n')}\r\n`);
+      }
+    );
+
+    this.app.get(
+      '/api/stats/card.png',
+      this.security.expensiveRateLimit,
+      (req: Request, res: Response) => {
+        let resolved: ReturnType<WebServer['resolveStatsQuery']>;
+        try {
+          resolved = this.resolveStatsQuery(req);
+        } catch (err) {
+          if (err instanceof InvalidDashboardRangeError) {
+            res.status(400).json({ error: err.message });
+            return;
+          }
+          throw err;
+        }
+        const themeParam = typeof req.query.theme === 'string' ? req.query.theme.trim().toLowerCase() : 'dark';
+        const theme = themeParam === 'light' ? 'light' : 'dark';
+        const rendered = renderStatsCardPng({
+          stats: resolved.stats,
+          rangeLabel: resolved.window.rangeLabel,
+          scopeLabel: resolved.scopeLabel,
+          theme,
+          liveBtcPrice: resolved.liveBtcPrice
+        });
+        const stamp = new Date().toISOString().slice(0, 10);
+        const safeRange = resolved.window.range.replace(/[^a-z0-9_-]/gi, '');
+        res.setHeader('Content-Type', 'image/png');
+        res.setHeader('Content-Disposition', `attachment; filename="mostrifier-stats-${safeRange}-${stamp}.png"`);
+        res.send(rendered.buffer);
+      }
+    );
+
     // Maintenance endpoints
     this.app.post(
       '/api/maintenance/clear-orders',
@@ -1209,7 +1565,7 @@ export class WebServer {
       this.security.expensiveRateLimit,
       (_req: Request, res: Response) => {
         this.deps.statsRepo.reset();
-        res.json({ success: true, message: '24h statistics reset' });
+        res.json({ success: true, message: 'All historical statistics permanently reset' });
       }
     );
 
@@ -1319,6 +1675,14 @@ export class WebServer {
   }
 
   stop(): Promise<void> {
+    if (this.statsChangedListener) {
+      this.deps.statsRepo.off('changed', this.statsChangedListener);
+      this.statsChangedListener = null;
+    }
+    if (this.statsBroadcastTimer) {
+      clearTimeout(this.statsBroadcastTimer);
+      this.statsBroadcastTimer = null;
+    }
     for (const res of Array.from(this.sseClients.keys())) {
       this.closeSSEClient(res);
     }

@@ -1,5 +1,5 @@
 import { Language, PeriodicSummaryPeriod } from '../config/schema.js';
-import { PeriodBucketSpec } from '../storage/statsRepo.js';
+import { DEFAULT_STATS_RETENTION_HOURS, PeriodBucketSpec } from '../storage/statsRepo.js';
 
 export interface ZonedDateParts {
   year: number;
@@ -27,10 +27,56 @@ export interface PeriodWindow {
   chartBuckets: PeriodBucketSpec[];
 }
 
+const ZONED_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+const VALID_TIMEZONES_CACHE = new Map<string, string>();
+const MAX_TZ_CACHE_SIZE = 128;
+
+const WEEKDAY_MAP: Record<string, number> = {
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+  Sun: 7
+};
+
+function getZonedFormatter(tz: string): Intl.DateTimeFormat {
+  let formatter = ZONED_FORMATTER_CACHE.get(tz);
+  if (!formatter) {
+    if (ZONED_FORMATTER_CACHE.size >= MAX_TZ_CACHE_SIZE) {
+      const oldest = ZONED_FORMATTER_CACHE.keys().next().value;
+      if (oldest !== undefined) ZONED_FORMATTER_CACHE.delete(oldest);
+    }
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      weekday: 'short',
+      hourCycle: 'h23'
+    });
+    ZONED_FORMATTER_CACHE.set(tz, formatter);
+  }
+  return formatter;
+}
+
 function safeTimezone(tz: string): string {
+  const key = typeof tz === 'string' ? tz.trim() : '';
+  if (!key) return 'UTC';
+  const cached = VALID_TIMEZONES_CACHE.get(key);
+  if (cached) return cached;
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone: tz }).format(new Date(0));
-    return tz;
+    getZonedFormatter(key).format(new Date(0));
+    if (VALID_TIMEZONES_CACHE.size >= MAX_TZ_CACHE_SIZE) {
+      const oldest = VALID_TIMEZONES_CACHE.keys().next().value;
+      if (oldest !== undefined) VALID_TIMEZONES_CACHE.delete(oldest);
+    }
+    VALID_TIMEZONES_CACHE.set(key, key);
+    return key;
   } catch {
     return 'UTC';
   }
@@ -38,39 +84,40 @@ function safeTimezone(tz: string): string {
 
 export function getZonedParts(date: Date, timezone: string): ZonedDateParts {
   const tz = safeTimezone(timezone);
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: tz,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    weekday: 'short',
-    hourCycle: 'h23'
-  });
-  const map: Record<string, string> = {};
+  const formatter = getZonedFormatter(tz);
+  let year = 1970;
+  let month = 1;
+  let day = 1;
+  let hour = 0;
+  let minute = 0;
+  let second = 0;
+  let isoWeekday = 1;
   for (const part of formatter.formatToParts(date)) {
-    if (part.type !== 'literal') map[part.type] = part.value;
+    switch (part.type) {
+      case 'year':
+        year = Number(part.value);
+        break;
+      case 'month':
+        month = Number(part.value);
+        break;
+      case 'day':
+        day = Number(part.value);
+        break;
+      case 'hour':
+        hour = Number(part.value) % 24;
+        break;
+      case 'minute':
+        minute = Number(part.value);
+        break;
+      case 'second':
+        second = Number(part.value);
+        break;
+      case 'weekday':
+        isoWeekday = WEEKDAY_MAP[part.value] || 1;
+        break;
+    }
   }
-  const weekdayMap: Record<string, number> = {
-    Mon: 1,
-    Tue: 2,
-    Wed: 3,
-    Thu: 4,
-    Fri: 5,
-    Sat: 6,
-    Sun: 7
-  };
-  return {
-    year: Number(map.year),
-    month: Number(map.month),
-    day: Number(map.day),
-    hour: Number(map.hour) % 24,
-    minute: Number(map.minute),
-    second: Number(map.second),
-    isoWeekday: weekdayMap[map.weekday] || 1
-  };
+  return { year, month, day, hour, minute, second, isoWeekday };
 }
 
 /**
@@ -356,4 +403,261 @@ export function isPeriodDueNow(
   const releaseMs = getPeriodReleaseTimeMs(window, timeStr, timezone);
   const nowMs = now.getTime();
   return nowMs >= releaseMs && nowMs < releaseMs + catchUpWindowMs;
+}
+
+export class InvalidDashboardRangeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidDashboardRangeError';
+  }
+}
+
+export type DashboardRangePreset = '24h' | '7d' | '30d' | '90d' | '1y' | 'all' | 'custom';
+
+export interface DashboardWindow {
+  range: DashboardRangePreset;
+  rangeLabel: string;
+  startMs: number;
+  endMs: number;
+  prevStartMs?: number;
+  prevEndMs?: number;
+  granularity: 'hour' | 'day' | 'week' | 'month';
+  timezone: string;
+  buckets: PeriodBucketSpec[];
+}
+
+function parseIsoDate(raw: string | undefined): { year: number; month: number; day: number } | null {
+  if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+  const [y, m, d] = raw.split('-').map(Number);
+  if (m < 1 || m > 12 || d < 1 || d > daysInMonth(y, m)) return null;
+  return { year: y, month: m, day: d };
+}
+
+function compareIsoDate(
+  a: { year: number; month: number; day: number },
+  b: { year: number; month: number; day: number }
+): number {
+  if (a.year !== b.year) return a.year - b.year;
+  if (a.month !== b.month) return a.month - b.month;
+  return a.day - b.day;
+}
+
+export function buildDashboardWindow(params: {
+  range?: string;
+  from?: string;
+  to?: string;
+  timezone?: string;
+  firstTradeMs?: number | null;
+  firstOfferMs?: number | null;
+  retentionHours?: number;
+  now?: Date;
+}): DashboardWindow {
+  const tz = safeTimezone(params.timezone || 'UTC');
+  const now = params.now ?? new Date();
+  const nowMs = now.getTime();
+  const monthsShort = MONTH_SHORT.EN;
+  const hourMs = 60 * 60 * 1000;
+  const dayMs = 24 * hourMs;
+  const retentionHours =
+    params.retentionHours && Number.isFinite(params.retentionHours) && params.retentionHours > 0
+      ? params.retentionHours
+      : DEFAULT_STATS_RETENTION_HOURS;
+  const retentionCutoffMs = Math.floor(nowMs / hourMs - retentionHours) * hourMs;
+
+  const validPresets: DashboardRangePreset[] = ['24h', '7d', '30d', '90d', '1y', 'all', 'custom'];
+  const requested = (params.range || '7d').toLowerCase() as DashboardRangePreset;
+  const range: DashboardRangePreset = validPresets.includes(requested) ? requested : '7d';
+
+  let startMs: number;
+  let endMs: number = nowMs;
+  let prevStartMs: number | undefined;
+  let prevEndMs: number | undefined;
+  let rangeLabel = 'Last 7 Days';
+
+  if (range === 'custom') {
+    const parsedFrom = parseIsoDate(params.from);
+    const parsedTo = parseIsoDate(params.to);
+    if (!parsedFrom || !parsedTo) {
+      throw new InvalidDashboardRangeError('Custom range requires valid From and To dates (YYYY-MM-DD)');
+    }
+    if (compareIsoDate(parsedFrom, parsedTo) > 0) {
+      throw new InvalidDashboardRangeError('From date must be on or before To date');
+    }
+
+    const requestedStartMs = zonedDateTimeToUtcMs(
+      parsedFrom.year,
+      parsedFrom.month,
+      parsedFrom.day,
+      0,
+      0,
+      tz
+    );
+    if (requestedStartMs > nowMs) {
+      throw new InvalidDashboardRangeError('Custom range start date cannot be in the future');
+    }
+
+    const nextDay = addCalendarDays(parsedTo.year, parsedTo.month, parsedTo.day, 1);
+    const requestedEndMs = zonedDateTimeToUtcMs(nextDay.year, nextDay.month, nextDay.day, 0, 0, tz);
+    endMs = Math.min(nowMs, requestedEndMs);
+    if (endMs <= requestedStartMs) {
+      endMs = Math.min(nowMs + 1, requestedEndMs);
+    }
+
+    const maxSpanMs = retentionHours * hourMs;
+    startMs = requestedStartMs;
+    let labelFrom = parsedFrom;
+    let labelTo = parsedTo;
+    if (endMs - startMs > maxSpanMs) {
+      startMs = endMs - maxSpanMs;
+      const clampedStart = getZonedParts(new Date(startMs), tz);
+      labelFrom = { year: clampedStart.year, month: clampedStart.month, day: clampedStart.day };
+    }
+    if (requestedEndMs > nowMs) {
+      const clampedEnd = getZonedParts(new Date(Math.max(startMs, endMs - 1)), tz);
+      labelTo = { year: clampedEnd.year, month: clampedEnd.month, day: clampedEnd.day };
+    }
+
+    const span = endMs - startMs;
+    if (startMs - span >= retentionCutoffMs) {
+      prevStartMs = startMs - span;
+      prevEndMs = startMs;
+    }
+    rangeLabel = `${monthsShort[labelFrom.month - 1]} ${labelFrom.day}, ${labelFrom.year} – ${monthsShort[labelTo.month - 1]} ${labelTo.day}, ${labelTo.year}`;
+  } else if (range === '24h') {
+    startMs = nowMs - 24 * hourMs;
+    prevStartMs = startMs - 24 * hourMs;
+    prevEndMs = startMs;
+    rangeLabel = 'Last 24 Hours';
+  } else if (range === '7d') {
+    startMs = nowMs - 7 * dayMs;
+    prevStartMs = startMs - 7 * dayMs;
+    prevEndMs = startMs;
+    rangeLabel = 'Last 7 Days';
+  } else if (range === '30d') {
+    startMs = nowMs - 30 * dayMs;
+    prevStartMs = startMs - 30 * dayMs;
+    prevEndMs = startMs;
+    rangeLabel = 'Last 30 Days';
+  } else if (range === '90d') {
+    startMs = nowMs - 90 * dayMs;
+    if (startMs - 90 * dayMs >= retentionCutoffMs) {
+      prevStartMs = startMs - 90 * dayMs;
+      prevEndMs = startMs;
+    }
+    rangeLabel = 'Last 90 Days';
+  } else if (range === '1y') {
+    startMs = nowMs - 365 * dayMs;
+    // Include YoY comparison only when the full 730-day lookback fits within retained raw history.
+    if (startMs - 365 * dayMs >= retentionCutoffMs) {
+      prevStartMs = startMs - 365 * dayMs;
+      prevEndMs = startMs;
+    }
+    rangeLabel = 'Last 12 Months';
+  } else {
+    // 'all' — cover all retained raw history (up to retentionHours, starting at earliest retained offer or trade)
+    const maxRawStart = nowMs - retentionHours * hourMs;
+    const candidates = [params.firstOfferMs, params.firstTradeMs].filter(
+      (v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+    );
+    const earliest = candidates.length > 0 ? Math.min(...candidates) : nowMs - 30 * dayMs;
+    startMs = Math.max(maxRawStart, Math.min(earliest, nowMs - 24 * hourMs));
+    rangeLabel = 'All Retained History';
+  }
+
+  const spanMs = Math.max(hourMs, endMs - startMs);
+  const spanDays = spanMs / dayMs;
+  const buckets: PeriodBucketSpec[] = [];
+  let granularity: DashboardWindow['granularity'];
+
+  if (spanDays <= 2.2) {
+    granularity = 'hour';
+    // Align first bucket to local wall-clock hour in `tz` so fractional-offset timezones
+    // (e.g. Asia/Kolkata UTC+5:30, Asia/Kathmandu UTC+5:45) start at :00 local time.
+    const startParts = getZonedParts(new Date(startMs), tz);
+    let cursorMs = zonedDateTimeToUtcMs(
+      startParts.year,
+      startParts.month,
+      startParts.day,
+      startParts.hour,
+      0,
+      tz
+    );
+    if (cursorMs > startMs) cursorMs -= hourMs;
+    for (let i = 0; i < 60 && cursorMs < endMs; i++) {
+      const bStart = cursorMs;
+      const bEnd = bStart + hourMs;
+      const p = getZonedParts(new Date(bStart), tz);
+      const hh = String(p.hour).padStart(2, '0');
+      const mm = String(p.minute).padStart(2, '0');
+      buckets.push({
+        label: mm === '00' ? `${hh}:00` : `${hh}:${mm}`,
+        startMs: bStart,
+        endMs: bEnd
+      });
+      cursorMs = bEnd;
+    }
+  } else if (spanDays <= 45) {
+    granularity = 'day';
+    const startParts = getZonedParts(new Date(startMs), tz);
+    let cursor = { year: startParts.year, month: startParts.month, day: startParts.day };
+    for (let i = 0; i < 60; i++) {
+      const bStart = zonedDateTimeToUtcMs(cursor.year, cursor.month, cursor.day, 0, 0, tz);
+      if (bStart >= endMs) break;
+      const next = addCalendarDays(cursor.year, cursor.month, cursor.day, 1);
+      const bEnd = zonedDateTimeToUtcMs(next.year, next.month, next.day, 0, 0, tz);
+      buckets.push({
+        label: `${monthsShort[cursor.month - 1]} ${cursor.day}`,
+        startMs: bStart,
+        endMs: bEnd
+      });
+      cursor = next;
+    }
+  } else if (spanDays <= 180) {
+    granularity = 'week';
+    const startParts = getZonedParts(new Date(startMs), tz);
+    let cursor = addCalendarDays(startParts.year, startParts.month, startParts.day, -(startParts.isoWeekday - 1));
+    for (let i = 0; i < 32; i++) {
+      const bStart = zonedDateTimeToUtcMs(cursor.year, cursor.month, cursor.day, 0, 0, tz);
+      if (bStart >= endMs) break;
+      const next = addCalendarDays(cursor.year, cursor.month, cursor.day, 7);
+      const bEnd = zonedDateTimeToUtcMs(next.year, next.month, next.day, 0, 0, tz);
+      buckets.push({
+        label: `${monthsShort[cursor.month - 1]} ${cursor.day}`,
+        startMs: bStart,
+        endMs: bEnd
+      });
+      cursor = next;
+    }
+  } else {
+    granularity = 'month';
+    const startParts = getZonedParts(new Date(startMs), tz);
+    let year = startParts.year;
+    let month = startParts.month;
+    for (let i = 0; i < 16; i++) {
+      const bStart = zonedDateTimeToUtcMs(year, month, 1, 0, 0, tz);
+      if (bStart >= endMs) break;
+      const nextMonth = month === 12 ? 1 : month + 1;
+      const nextYear = month === 12 ? year + 1 : year;
+      const bEnd = zonedDateTimeToUtcMs(nextYear, nextMonth, 1, 0, 0, tz);
+      buckets.push({
+        label: `${monthsShort[month - 1]} ${String(year).slice(-2)}`,
+        startMs: bStart,
+        endMs: bEnd
+      });
+      year = nextYear;
+      month = nextMonth;
+    }
+  }
+
+  return {
+    range,
+    rangeLabel,
+    startMs,
+    endMs,
+    prevStartMs,
+    prevEndMs,
+    granularity,
+    timezone: tz,
+    buckets
+  };
 }

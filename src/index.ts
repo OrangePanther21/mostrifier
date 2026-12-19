@@ -95,6 +95,22 @@ async function main() {
 
   monitor.on('ratesUpdated', (payload: ExchangeRatesPayload) => {
     priceService.updateFromNostr(payload);
+    try {
+      const snapshot: Record<string, number> = {};
+      for (const code of Object.keys(payload.rates || {})) {
+        const median = priceService.getCachedBtcPrice(code);
+        if (median !== null && median > 0) {
+          snapshot[code.toUpperCase()] = median;
+        }
+      }
+      if (Object.keys(snapshot).length > 0) {
+        statsRepo.recordBtcPrices(snapshot);
+      }
+    } catch (err) {
+      log.warn('Failed recording Nostr BTC rate snapshot', {
+        error: err instanceof Error ? err.message : String(err)
+      });
+    }
   });
 
   // React to runtime config changes from Web UI

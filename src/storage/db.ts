@@ -306,6 +306,24 @@ const MIGRATIONS: Migration[] = [
           ON sent_periodic_summaries(sent_at);
       `);
     }
+  },
+  {
+    version: 7,
+    name: 'stats_btc_price_history',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS stats_btc_prices (
+          hour_bucket INTEGER NOT NULL,
+          currency TEXT NOT NULL,
+          price REAL NOT NULL,
+          updated_at INTEGER NOT NULL,
+          PRIMARY KEY (hour_bucket, currency)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_stats_btc_prices_currency_bucket
+          ON stats_btc_prices(currency, hour_bucket);
+      `);
+    }
   }
 ];
 

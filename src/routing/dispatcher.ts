@@ -186,6 +186,9 @@ export class OrderDispatcher {
     if (!accepted) return;
 
     const btcPrice = this.priceService.getCachedBtcPrice(order.fiatCode);
+    if (btcPrice !== null && btcPrice > 0) {
+      this.recordBtcPriceBestEffort(order.fiatCode, btcPrice);
+    }
     const estSats = this.estimateOrderSats(order, btcPrice);
 
     // Non-pending order -> record/update status in stats and clean up any sent messages across channels.
@@ -224,6 +227,9 @@ export class OrderDispatcher {
     if (!resolvedBtcPrice) {
       const priceRes = await this.priceService.getBtcPrice(order.fiatCode);
       resolvedBtcPrice = priceRes.price;
+      if (resolvedBtcPrice !== null && resolvedBtcPrice > 0) {
+        this.recordBtcPriceBestEffort(order.fiatCode, resolvedBtcPrice);
+      }
     }
 
     if (!this.isCurrentOrder(order, generation, true) || !this.isOrderAuthorAllowed(order)) return;
@@ -463,6 +469,17 @@ export class OrderDispatcher {
       this.shortLinkRepo?.cleanupExpired();
     } catch (err) {
       log.warn('Local retention cleanup failed', { error: String(err) });
+    }
+  }
+
+  private recordBtcPriceBestEffort(currency: string, price: number): void {
+    try {
+      this.statsRepo.recordBtcPrice(currency, price);
+    } catch (err) {
+      log.warn('Failed recording BTC price snapshot', {
+        currency,
+        error: err instanceof Error ? err.message : String(err)
+      });
     }
   }
 

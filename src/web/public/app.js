@@ -15,7 +15,28 @@ const state = {
   activeSummarySubtab: 'daily',
   lastPeriodicPreviewDataUrl: null,
   lastPeriodicPeriodKey: 'report',
-  periodicPreviewTimer: null
+  periodicPreviewTimer: null,
+  activeTab: 'overview',
+  statsData: null,
+  statsRange: '7d',
+  statsFrom: '',
+  statsTo: '',
+  statsNode: 'monitored',
+  statsSide: 'all',
+  statsCurrencies: new Set(),
+  statsPriceCurrency: 'USD',
+  statsTimezone: '',
+  statsChartMetric: 'volume',
+  statsShowBtcPrice: true,
+  statsHeatmapMode: 'trades',
+  statsCurrencySort: { key: 'volumeSats', dir: 'desc' },
+  statsRefreshTimer: null,
+  statsPollTimer: null,
+  statsAbortController: null,
+  statsRequestId: 0,
+  statsInFlight: false,
+  statsPendingSilentRefresh: false,
+  sseConnectedOnce: false
 };
 
 const $ = (id) => document.getElementById(id);
@@ -128,6 +149,21 @@ function stopLiveUpdates() {
     clearInterval(state.pollTimer);
     state.pollTimer = null;
   }
+  if (state.statsRefreshTimer) {
+    clearTimeout(state.statsRefreshTimer);
+    state.statsRefreshTimer = null;
+  }
+  if (state.statsPollTimer) {
+    clearInterval(state.statsPollTimer);
+    state.statsPollTimer = null;
+  }
+  if (state.statsAbortController) {
+    state.statsAbortController.abort();
+    state.statsAbortController = null;
+  }
+  state.statsInFlight = false;
+  state.statsPendingSilentRefresh = false;
+  state.sseConnectedOnce = false;
 }
 
 function showAuthGate(errorMessage = '', setupRequired = state.authSetupRequired) {
@@ -217,6 +253,9 @@ function applyTheme(theme) {
   const label = theme === 'dark' ? '☀️ Light' : '🌙 Dark';
   $('theme-toggle').textContent = label;
   $('auth-theme-toggle').textContent = label;
+  if (state.statsData && state.activeTab === 'stats') {
+    renderStatsCharts();
+  }
 }
 
 // Navigation
@@ -225,6 +264,7 @@ const TAB_TITLES = {
   channels: 'Notification Channels',
   routes: 'Routes & Alerts',
   nodes: 'Mostro Nodes & Relays',
+  stats: 'Statistics',
   summary: 'Summaries',
   settings: 'Settings & Maintenance'
 };
@@ -233,6 +273,7 @@ function initNavigation() {
   document.querySelectorAll('.nav-item').forEach((btn) => {
     btn.addEventListener('click', () => {
       const tab = btn.dataset.tab;
+      state.activeTab = tab;
       document.querySelectorAll('.nav-item').forEach((b) => b.classList.remove('active'));
       document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
       btn.classList.add('active');
@@ -240,6 +281,7 @@ function initNavigation() {
       $('page-title').textContent = TAB_TITLES[tab] || tab;
       $('sidebar').classList.remove('open');
 
+      if (tab === 'stats') loadStatsDashboard();
       if (tab === 'summary') {
         if (state.activeSummarySubtab === 'periodic') refreshPeriodicPreview();
         else refreshSummaryPreview();
@@ -1426,6 +1468,7 @@ async function loadNodes() {
   state.nodes = await api('/api/nodes');
   renderNodes();
   populatePeriodicNodeSelect(state.config?.periodicSummary?.specificNode || $('ps-specific-node')?.value || '');
+  populateStatsNodeSelect();
 }
 
 async function loadOrders() {
@@ -1473,6 +1516,16 @@ function initSSE() {
   });
   es.addEventListener('log', (ev) => {
     appendLog(JSON.parse(ev.data));
+  });
+  es.addEventListener('open', () => {
+    if (state.sseConnectedOnce && state.activeTab === 'stats') {
+      scheduleSilentStatsRefresh(250);
+    }
+    state.sseConnectedOnce = true;
+  });
+  es.addEventListener('stats', () => {
+    if (state.activeTab !== 'stats') return;
+    scheduleSilentStatsRefresh(600);
   });
 }
 
@@ -2031,11 +2084,18 @@ function bindEvents() {
   });
 
   $('reset-stats-btn').addEventListener('click', async () => {
-    if (!confirm('Reset all 24h order and node health statistics?')) return;
+    if (
+      !confirm(
+        'Permanently delete ALL historical statistics (offers, node uptime, BTC price history, and lifetime cumulative archive)? This cannot be undone.'
+      )
+    ) {
+      return;
+    }
     try {
       const res = await api('/api/maintenance/reset-stats', { method: 'POST' });
       toast(res.message);
       await loadStatus();
+      if (state.activeTab === 'stats') loadStatsDashboard(true);
     } catch (err) {
       toast(err.message, true);
     }
@@ -2167,6 +2227,1009 @@ function initAuthForm() {
   });
 }
 
+// ============================================================
+// Statistics Dashboard Tab
+// ============================================================
+const STATS_DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+function fmtSatsShort(sats) {
+  const n = Number(sats) || 0;
+  if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(n >= 1_000_000_000 ? 2 : 3)} BTC`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M sats`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k sats`;
+  return `${Math.round(n).toLocaleString('en-US')} sats`;
+}
+
+function fmtBtc(sats) {
+  return `₿${((Number(sats) || 0) / 100_000_000).toFixed(4)}`;
+}
+
+function fmtPrem(val) {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  const sign = val > 0 ? '+' : '';
+  return `${sign}${val.toFixed(1)}%`;
+}
+
+function fmtFiatShort(val, code) {
+  const n = Number(val) || 0;
+  if (n <= 0) return '—';
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B ${code}`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M ${code}`;
+  if (n >= 10_000) return `${Math.round(n).toLocaleString('en-US')} ${code}`;
+  return `${n.toLocaleString('en-US', { maximumFractionDigits: 2 })} ${code}`;
+}
+
+function fmtPriceLabel(val, code) {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(2)}M ${code}`;
+  if (val >= 10_000) return `${Math.round(val).toLocaleString('en-US')} ${code}`;
+  return `${val.toLocaleString('en-US', { maximumFractionDigits: 1 })} ${code}`;
+}
+
+function buildStatsQueryParams(extra = {}) {
+  const params = new URLSearchParams();
+  params.set('range', state.statsRange);
+  if (state.statsRange === 'custom' && state.statsFrom && state.statsTo) {
+    params.set('from', state.statsFrom);
+    params.set('to', state.statsTo);
+  }
+  params.set('node', state.statsNode || 'monitored');
+  params.set('side', state.statsSide || 'all');
+  if (state.statsCurrencies.size > 0) {
+    params.set('currencies', Array.from(state.statsCurrencies).join(','));
+  }
+  if (state.statsPriceCurrency) {
+    params.set('priceCurrency', state.statsPriceCurrency);
+  }
+  if (state.statsTimezone) {
+    params.set('tz', state.statsTimezone);
+  }
+  for (const [k, v] of Object.entries(extra)) {
+    if (v !== undefined && v !== null && v !== '') params.set(k, String(v));
+  }
+  return params.toString();
+}
+
+function populateStatsNodeSelect() {
+  const sel = $('stats-node-filter');
+  if (!sel) return;
+  const current = state.statsNode || sel.value || 'monitored';
+  const opts = [
+    '<option value="monitored">Monitored nodes (default)</option>',
+    '<option value="all">All discovered nodes</option>'
+  ];
+  for (const n of state.nodes || []) {
+    const label = n.name || `${(n.npub || n.pubkey).slice(0, 14)}…`;
+    opts.push(`<option value="${escapeHtml(n.pubkey)}">${escapeHtml(label)}</option>`);
+  }
+  sel.innerHTML = opts.join('');
+  sel.value = Array.from(sel.options).some((o) => o.value === current) ? current : 'monitored';
+  state.statsNode = sel.value;
+}
+
+function populateStatsCurrencyControls(availableCurrencies) {
+  const chipsEl = $('stats-currency-chips');
+  const priceSel = $('stats-price-currency');
+  const merged = Array.from(
+    new Set([...(availableCurrencies || []), ...Array.from(state.statsCurrencies)])
+  ).sort();
+
+  if (chipsEl) {
+    const allActive = state.statsCurrencies.size === 0 ? ' active' : '';
+    const html = [`<button type="button" class="stats-curr-chip${allActive}" data-curr="">All</button>`];
+    for (const code of merged) {
+      const active = state.statsCurrencies.has(code) ? ' active' : '';
+      html.push(
+        `<button type="button" class="stats-curr-chip${active}" data-curr="${escapeHtml(code)}">${escapeHtml(code)}</button>`
+      );
+    }
+    chipsEl.innerHTML = html.join('');
+  }
+
+  if (priceSel) {
+    const priceChoices = Array.from(new Set(['USD', 'EUR', ...merged]));
+    const cur = state.statsPriceCurrency || 'USD';
+    priceSel.innerHTML = priceChoices
+      .map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`)
+      .join('');
+    priceSel.value = priceChoices.includes(cur) ? cur : 'USD';
+    state.statsPriceCurrency = priceSel.value;
+  }
+}
+
+function formatIsoDateInTimezone(tsMs, tz) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: tz || 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).formatToParts(new Date(tsMs));
+    const map = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = p.value;
+    }
+    if (map.year && map.month && map.day) {
+      return `${map.year}-${map.month}-${map.day}`;
+    }
+  } catch {
+    // Fallback to UTC below
+  }
+  return new Date(tsMs).toISOString().slice(0, 10);
+}
+
+function scheduleSilentStatsRefresh(delayMs = 600) {
+  if (state.statsInFlight) {
+    state.statsPendingSilentRefresh = true;
+    return;
+  }
+  if (state.statsRefreshTimer) clearTimeout(state.statsRefreshTimer);
+  state.statsRefreshTimer = setTimeout(() => {
+    state.statsRefreshTimer = null;
+    if (state.activeTab === 'stats') {
+      loadStatsDashboard(true);
+    }
+  }, delayMs);
+}
+
+async function loadStatsDashboard(silent = false) {
+  if (silent && state.statsInFlight) {
+    state.statsPendingSilentRefresh = true;
+    return;
+  }
+  if (state.statsAbortController) {
+    state.statsAbortController.abort();
+  }
+  const controller = new AbortController();
+  state.statsAbortController = controller;
+  const reqId = ++state.statsRequestId;
+  state.statsInFlight = true;
+
+  try {
+    const data = await api(`/api/stats/dashboard?${buildStatsQueryParams()}`, {
+      signal: controller.signal
+    });
+    if (reqId !== state.statsRequestId) return;
+    state.statsData = data;
+    populateStatsCurrencyControls(data.availableCurrencies);
+    renderStatsDashboard();
+    const chip = $('stats-live-chip');
+    if (chip) {
+      const t = new Date(data.generatedAt || Date.now()).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
+      });
+      chip.innerHTML = `<span class="status-dot ok"></span> Live · ${escapeHtml(t)}`;
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    if (reqId !== state.statsRequestId) return;
+    if (!silent) toast(`Failed to load statistics: ${err.message}`, true);
+  } finally {
+    if (reqId === state.statsRequestId) {
+      state.statsInFlight = false;
+      if (state.statsAbortController === controller) {
+        state.statsAbortController = null;
+      }
+      if (state.statsPendingSilentRefresh && state.activeTab === 'stats') {
+        state.statsPendingSilentRefresh = false;
+        scheduleSilentStatsRefresh(1500);
+      }
+    }
+  }
+}
+
+function setDeltaPill(elId, pct) {
+  const el = $(elId);
+  if (!el) return;
+  if (pct === null || pct === undefined || !Number.isFinite(pct)) {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  const sign = pct > 0 ? '+' : '';
+  el.textContent = `${sign}${pct.toFixed(1)}%`;
+  el.className = `stats-delta ${pct >= 0 ? 'up' : 'down'}`;
+}
+
+function renderStatsDashboard() {
+  const d = state.statsData;
+  if (!d) return;
+
+  // KPIs
+  const curEntries = Object.entries(d.settled.byCurrency || {}).sort((a, b) => b[1].volumeSats - a[1].volumeSats);
+  $('st-kpi-volume').textContent = fmtSatsShort(d.settled.totalVolumeSats);
+  let volSub = fmtBtc(d.settled.totalVolumeSats);
+  if (curEntries.length === 1 && curEntries[0][1].volumeFiat > 0) {
+    volSub += ` · ${fmtFiatShort(curEntries[0][1].volumeFiat, curEntries[0][0])}`;
+  } else if (curEntries.length > 1) {
+    volSub += ` · ${curEntries.length} currencies`;
+  }
+  $('st-kpi-volume-sub').textContent = volSub;
+  setDeltaPill('st-kpi-vol-delta', d.comparison?.volumeChangePercent ?? null);
+
+  $('st-kpi-trades').textContent = d.settled.totalTrades.toLocaleString('en-US');
+  const perDay = d.settled.averageTradesPerDay.toFixed(d.settled.averageTradesPerDay >= 10 ? 1 : 2);
+  $('st-kpi-trades-sub').textContent = `${d.settled.buyTrades} Buy · ${d.settled.sellTrades} Sell · ${perDay}/day`;
+  setDeltaPill('st-kpi-trades-delta', d.comparison?.tradesChangePercent ?? null);
+
+  $('st-kpi-size').textContent =
+    d.settled.medianTradeSats !== null ? fmtSatsShort(d.settled.medianTradeSats) : '—';
+  $('st-kpi-size-sub').textContent =
+    d.settled.averageTradeSats !== null
+      ? `Median · Avg ${fmtSatsShort(d.settled.averageTradeSats)}`
+      : 'No settled trades';
+
+  $('st-kpi-premium').textContent = fmtPrem(d.settled.medianPremium);
+  $('st-kpi-premium-sub').textContent = `Buy ${fmtPrem(d.settled.buyMedianPremium)} · Sell ${fmtPrem(d.settled.sellMedianPremium)}`;
+
+  $('st-kpi-rates').textContent =
+    d.completionRate !== null ? `${d.completionRate.toFixed(1)}%` : '—';
+  $('st-kpi-rates-sub').textContent = `Fill ${d.fillRate !== null ? `${d.fillRate.toFixed(1)}%` : '—'} · ${d.listedCount.toLocaleString('en-US')} listed`;
+
+  $('st-kpi-alltime').textContent = fmtSatsShort(d.allTime.totalVolumeSats);
+  $('st-kpi-alltime-sub').textContent = `${d.allTime.totalTrades.toLocaleString('en-US')} trades · ${fmtBtc(d.allTime.totalVolumeSats)}`;
+  const healthChip = $('st-kpi-health-chip');
+  if (healthChip) {
+    if (d.nodeHealthPercent !== null) {
+      healthChip.hidden = false;
+      healthChip.textContent = `${d.nodeHealthPercent.toFixed(1)}% up`;
+      healthChip.className = d.nodeHealthPercent >= 95 ? 'chip chip-lime' : 'chip chip-yellow';
+    } else {
+      healthChip.hidden = true;
+    }
+  }
+
+  renderStatsCharts();
+  renderStatsSplitAndFunnel();
+  renderStatsTables();
+}
+
+function getCssVar(name, fallback) {
+  const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return val || fallback;
+}
+
+function renderStatsCharts() {
+  const d = state.statsData;
+  if (!d) return;
+  renderVolumePriceChart(d);
+  renderHeatmapChart(d);
+  renderPremiumChart(d);
+}
+
+function renderVolumePriceChart(d) {
+  const wrap = $('st-volume-chart');
+  const legendEl = $('st-volume-legend');
+  const subEl = $('st-volume-subtitle');
+  if (!wrap) return;
+
+  const buckets = d.timeline || [];
+  const metric = state.statsChartMetric;
+  const showPrice = state.statsShowBtcPrice;
+  const metricLabel = metric === 'volume' ? 'Volume (sats)' : metric === 'trades' ? 'Settled Trades' : 'Listed Orders';
+
+  if (subEl) {
+    const liveStr = d.liveBtcPrice ? ` · Live BTC: ${fmtPriceLabel(d.liveBtcPrice, d.priceCurrency)}` : '';
+    subEl.textContent = `${d.rangeLabel} (${d.granularity} buckets, ${d.timezone})${liveStr}`;
+  }
+
+  if (buckets.length === 0) {
+    wrap.innerHTML = '<div class="stats-empty-chart">No data in the selected range.</div>';
+    if (legendEl) legendEl.innerHTML = '';
+    return;
+  }
+
+  const W = 920;
+  const H = 265;
+  const padL = 58;
+  const padR = showPrice ? 68 : 20;
+  const padT = 18;
+  const padB = 34;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const values = buckets.map((b) =>
+    metric === 'volume' ? b.volumeSats : metric === 'trades' ? b.trades : b.listedCount
+  );
+  const maxVal = Math.max(1, ...values);
+
+  const lime = getCssVar('--lime', '#92D64F');
+  const sell = getCssVar('--sell', '#FF8B8B');
+  const teal = getCssVar('--teal', '#2DA69D');
+  const grid = getCssVar('--border', 'rgba(255,255,255,0.08)');
+  const muted = getCssVar('--text-secondary', '#8B97AD');
+  const orange = '#F7931A';
+
+  const parts = [`<svg class="stats-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Volume and BTC Price chart">`];
+
+  // Grid + Left Y-axis ticks
+  for (let i = 0; i <= 4; i++) {
+    const y = padT + (plotH * i) / 4;
+    const tickVal = maxVal * (1 - i / 4);
+    const tickStr =
+      metric === 'volume'
+        ? fmtSatsShort(tickVal).replace(' sats', '')
+        : Math.round(tickVal).toLocaleString('en-US');
+    parts.push(
+      `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + plotW}" y2="${y.toFixed(1)}" stroke="${grid}" stroke-width="1"/>`,
+      `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="${muted}" font-family="var(--font-mono)">${escapeHtml(tickStr)}</text>`
+    );
+  }
+
+  const step = plotW / buckets.length;
+  const barW = Math.max(4, Math.min(34, step * 0.66));
+  const labelEvery = Math.max(1, Math.ceil(buckets.length / 10));
+
+  buckets.forEach((b, i) => {
+    const cx = padL + i * step + step / 2;
+    const total = values[i];
+    const barH = total > 0 ? Math.max(3, (total / maxVal) * plotH) : 2;
+    const bx = cx - barW / 2;
+    const by = padT + plotH - barH;
+
+    if (metric === 'listed') {
+      parts.push(
+        `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="3" fill="${total > 0 ? teal : grid}" opacity="${total > 0 ? '0.88' : '0.45'}"/>`
+      );
+    } else if (total > 0) {
+      const buyVal = metric === 'volume' ? b.buyVolumeSats : b.buyTrades;
+      const sellVal = metric === 'volume' ? b.sellVolumeSats : b.sellTrades;
+      const buyH = Math.round((buyVal / total) * barH);
+      const sellH = Math.max(0, barH - buyH);
+      if (buyH > 0) {
+        parts.push(
+          `<rect x="${bx.toFixed(1)}" y="${(padT + plotH - buyH).toFixed(1)}" width="${barW.toFixed(1)}" height="${buyH.toFixed(1)}" rx="2" fill="${lime}" opacity="0.9"/>`
+        );
+      }
+      if (sellH > 0) {
+        parts.push(
+          `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${sellH.toFixed(1)}" rx="2" fill="${sell}" opacity="0.88"/>`
+        );
+      }
+    } else {
+      parts.push(
+        `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="2" rx="1" fill="${grid}" opacity="0.5"/>`
+      );
+    }
+
+    if (i % labelEvery === 0 || i === buckets.length - 1) {
+      parts.push(
+        `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="11" fill="${muted}" font-family="var(--font-mono)">${escapeHtml(b.label)}</text>`
+      );
+    }
+
+    // Full-height transparent hover hit zone
+    parts.push(
+      `<rect class="stats-bar-hit" data-idx="${i}" x="${(padL + i * step).toFixed(1)}" y="${padT}" width="${step.toFixed(1)}" height="${plotH}" fill="transparent" style="cursor: crosshair;"/>`
+    );
+  });
+
+  // BTC Price overlay line
+  const pricePoints = showPrice
+    ? buckets
+        .map((b, i) => (b.btcPrice !== null && b.btcPrice > 0 ? { i, price: b.btcPrice } : null))
+        .filter(Boolean)
+    : [];
+
+  if (pricePoints.length >= 1) {
+    const prices = pricePoints.map((pt) => pt.price);
+    const rawMinP = Math.min(...prices);
+    const rawMaxP = Math.max(...prices);
+    const minSpan = Math.max(rawMaxP * 0.015, 1);
+    const rawSpan = rawMaxP - rawMinP;
+    const padHalf = rawSpan < minSpan ? (minSpan - rawSpan) / 2 : 0;
+    const plotMinP = Math.max(0, rawMinP - padHalf);
+    const plotMaxP = plotMinP + Math.max(rawSpan, minSpan);
+    const spanP = Math.max(1e-9, plotMaxP - plotMinP);
+    const toY = (pr) => padT + plotH - ((pr - plotMinP) / spanP) * (plotH - 14) - 7;
+
+    if (pricePoints.length >= 2) {
+      const poly = pricePoints
+        .map((pt) => `${(padL + pt.i * step + step / 2).toFixed(1)},${toY(pt.price).toFixed(1)}`)
+        .join(' ');
+      parts.push(
+        `<polyline fill="none" stroke="${orange}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="${poly}" pointer-events="none"/>`
+      );
+    }
+    pricePoints.forEach((pt) => {
+      const cx = padL + pt.i * step + step / 2;
+      parts.push(
+        `<circle cx="${cx.toFixed(1)}" cy="${toY(pt.price).toFixed(1)}" r="3.2" fill="${orange}" pointer-events="none"/>`
+      );
+    });
+
+    // Right Y-axis price labels aligned to the exact plotted [plotMinP, plotMaxP] scale
+    const topLabel = fmtPriceLabel(plotMaxP, '').trim();
+    const midLabel = fmtPriceLabel((plotMaxP + plotMinP) / 2, '').trim();
+    const botLabel = fmtPriceLabel(plotMinP, '').trim();
+    parts.push(
+      `<text x="${W - 4}" y="${padT + 8}" text-anchor="end" font-size="10.5" fill="${orange}" font-family="var(--font-mono)">${escapeHtml(topLabel)}</text>`,
+      `<text x="${W - 4}" y="${(padT + plotH / 2 + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${orange}" font-family="var(--font-mono)">${escapeHtml(midLabel)}</text>`,
+      `<text x="${W - 4}" y="${padT + plotH}" text-anchor="end" font-size="10.5" fill="${orange}" font-family="var(--font-mono)">${escapeHtml(botLabel)}</text>`
+    );
+  }
+
+  parts.push('</svg><div class="stats-chart-tooltip" id="st-vol-tooltip" hidden></div>');
+  wrap.innerHTML = parts.join('');
+
+  if (legendEl) {
+    const items = [];
+    if (metric === 'listed') {
+      items.push(`<span class="stats-legend-item"><span class="stats-dot" style="background: var(--teal);"></span> Listed orders</span>`);
+    } else {
+      items.push(`<span class="stats-legend-item"><span class="stats-dot" style="background: var(--lime);"></span> Buy ${metricLabel.toLowerCase()}</span>`);
+      items.push(`<span class="stats-legend-item"><span class="stats-dot" style="background: var(--sell);"></span> Sell ${metricLabel.toLowerCase()}</span>`);
+    }
+    if (showPrice) {
+      const srcNote =
+        pricePoints.length > 0
+          ? `BTC/${escapeHtml(d.priceCurrency)} (${escapeHtml(d.priceSource)})`
+          : `BTC/${escapeHtml(d.priceCurrency)} (awaiting rate samples)`;
+      items.push(`<span class="stats-legend-item"><span class="stats-dot" style="background: #F7931A;"></span> ${srcNote}</span>`);
+    }
+    legendEl.innerHTML = items.join('');
+  }
+
+  // Hover tooltips
+  const tooltip = $('st-vol-tooltip');
+  wrap.querySelectorAll('.stats-bar-hit').forEach((hit) => {
+    hit.addEventListener('mouseenter', (ev) => {
+      const b = buckets[Number(hit.dataset.idx)];
+      if (!b || !tooltip) return;
+      const rect = wrap.getBoundingClientRect();
+      const x = ev.clientX - rect.left;
+      const y = ev.clientY - rect.top;
+      tooltip.innerHTML = `
+        <strong>${escapeHtml(b.label)}</strong>
+        <div class="tt-row"><span>Volume</span><span>${escapeHtml(fmtSatsShort(b.volumeSats))}</span></div>
+        <div class="tt-row"><span>Trades</span><span>${b.trades} (${b.buyTrades}B / ${b.sellTrades}S)</span></div>
+        <div class="tt-row"><span>Listed</span><span>${b.listedCount}</span></div>
+        ${b.medianPremium !== null ? `<div class="tt-row"><span>Med. Prem</span><span>${escapeHtml(fmtPrem(b.medianPremium))}</span></div>` : ''}
+        ${b.btcPrice !== null ? `<div class="tt-row"><span>BTC Price</span><span>${escapeHtml(fmtPriceLabel(b.btcPrice, d.priceCurrency))}</span></div>` : ''}
+      `;
+      tooltip.style.left = `${Math.max(85, Math.min(rect.width - 85, x))}px`;
+      tooltip.style.top = `${Math.max(70, y)}px`;
+      tooltip.hidden = false;
+    });
+    hit.addEventListener('mousemove', (ev) => {
+      if (!tooltip || tooltip.hidden) return;
+      const rect = wrap.getBoundingClientRect();
+      tooltip.style.left = `${Math.max(85, Math.min(rect.width - 85, ev.clientX - rect.left))}px`;
+      tooltip.style.top = `${Math.max(70, ev.clientY - rect.top)}px`;
+    });
+    hit.addEventListener('mouseleave', () => {
+      if (tooltip) tooltip.hidden = true;
+    });
+  });
+}
+
+function renderHeatmapChart(d) {
+  const wrap = $('st-heatmap-chart');
+  const barsEl = $('st-hour-bars');
+  const subEl = $('st-heatmap-subtitle');
+  if (!wrap || !d.heatmap) return;
+
+  const mode = state.statsHeatmapMode;
+  const cells = d.heatmap.cells || [];
+  const byHour = d.heatmap.byHour || [];
+  const maxVal = Math.max(1, mode === 'trades' ? d.heatmap.maxCellTrades : d.heatmap.maxCellListed);
+
+  // Peak hour for selected mode
+  let peakH = null;
+  for (const h of byHour) {
+    const val = mode === 'trades' ? h.trades : h.listed;
+    const best = peakH ? (mode === 'trades' ? peakH.trades : peakH.listed) : 0;
+    if (val > 0 && (!peakH || val > best)) peakH = h;
+  }
+
+  if (subEl) {
+    const peakStr = peakH
+      ? `Busiest hour: ${String(peakH.hour).padStart(2, '0')}:00 (${mode === 'trades' ? `${peakH.trades} trades` : `${peakH.listed} listed`}) · ${d.timezone}`
+      : `No ${mode === 'trades' ? 'settled trades' : 'listed orders'} in this range · ${d.timezone}`;
+    subEl.textContent = peakStr;
+  }
+
+  const gridParts = ['<div class="stats-heatmap-grid">'];
+  for (let day = 0; day < 7; day++) {
+    gridParts.push(`<div class="stats-hm-day">${STATS_DAY_NAMES[day]}</div>`);
+    for (let h = 0; h < 24; h++) {
+      const cell = cells[day * 24 + h] || { trades: 0, listed: 0, volumeSats: 0 };
+      const val = mode === 'trades' ? cell.trades : cell.listed;
+      const alpha = val > 0 ? Math.max(0.2, Math.min(1, val / maxVal)) : 0;
+      const style = alpha > 0 ? `style="background: rgba(146, 214, 79, ${alpha.toFixed(2)}); border-color: rgba(146, 214, 79, ${Math.min(1, alpha + 0.15).toFixed(2)});"` : '';
+      const tip = `${STATS_DAY_NAMES[day]} ${String(h).padStart(2, '0')}:00 — ${cell.trades} settled, ${cell.listed} listed (${fmtSatsShort(cell.volumeSats)})`;
+      gridParts.push(`<div class="stats-hm-cell" ${style} title="${escapeHtml(tip)}"></div>`);
+    }
+  }
+  gridParts.push('</div><div class="stats-hm-hours"><div></div>');
+  for (let h = 0; h < 24; h++) {
+    const lbl = h % 3 === 0 || h === 23 ? String(h).padStart(2, '0') : '';
+    gridParts.push(`<div class="stats-hm-hour-label">${lbl}</div>`);
+  }
+  gridParts.push('</div>');
+  wrap.innerHTML = gridParts.join('');
+
+  if (barsEl) {
+    const maxHour = Math.max(1, ...byHour.map((h) => (mode === 'trades' ? h.trades : h.listed)));
+    const modePeakDay =
+      mode === 'trades'
+        ? (d.heatmap.peakDayTrades ?? null)
+        : (d.heatmap.peakDayListed ?? null);
+    const peakDayStr =
+      modePeakDay !== null ? `Busiest day: ${STATS_DAY_NAMES[modePeakDay]}` : '';
+    const barItems = byHour
+      .map((h) => {
+        const val = mode === 'trades' ? h.trades : h.listed;
+        const pct = val > 0 ? Math.max(10, Math.round((val / maxHour) * 100)) : 4;
+        const isPeak = peakH && peakH.hour === h.hour && val > 0;
+        const cls = val === 0 ? 'stats-hour-bar empty' : isPeak ? 'stats-hour-bar peak' : 'stats-hour-bar';
+        const tip = `${String(h.hour).padStart(2, '0')}:00 — ${h.trades} settled, ${h.listed} listed (${fmtSatsShort(h.volumeSats)})`;
+        return `<div class="${cls}" style="height: ${pct}%" title="${escapeHtml(tip)}"></div>`;
+      })
+      .join('');
+    barsEl.innerHTML = `
+      <div class="stats-hour-bars-title">
+        <span>24h Distribution (00h–23h)</span>
+        <span>${escapeHtml(peakDayStr)}</span>
+      </div>
+      <div class="stats-hour-bars-track">${barItems}</div>
+    `;
+  }
+}
+
+function renderPremiumChart(d) {
+  const wrap = $('st-premium-chart');
+  if (!wrap) return;
+  const buckets = d.timeline || [];
+
+  const allVals = [];
+  buckets.forEach((b) => {
+    if (b.medianPremium !== null) allVals.push(b.medianPremium);
+    if (b.buyMedianPremium !== null) allVals.push(b.buyMedianPremium);
+    if (b.sellMedianPremium !== null) allVals.push(b.sellMedianPremium);
+  });
+
+  if (allVals.length === 0) {
+    wrap.innerHTML = '<div class="stats-empty-chart">No settled premium data in this range.</div>';
+    return;
+  }
+
+  const W = 520;
+  const H = 235;
+  const padL = 48;
+  const padR = 16;
+  const padT = 16;
+  const padB = 30;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const rawMin = Math.min(0, ...allVals);
+  const rawMax = Math.max(0, ...allVals);
+  const padRange = Math.max(1, (rawMax - rawMin) * 0.15);
+  const minV = rawMin - padRange;
+  const maxV = rawMax + padRange;
+  const span = Math.max(1, maxV - minV);
+  const toY = (v) => padT + plotH - ((v - minV) / span) * plotH;
+
+  const lime = getCssVar('--lime', '#92D64F');
+  const sell = getCssVar('--sell', '#FF8B8B');
+  const teal = getCssVar('--teal', '#2DA69D');
+  const grid = getCssVar('--border', 'rgba(255,255,255,0.08)');
+  const muted = getCssVar('--text-secondary', '#8B97AD');
+
+  const parts = [`<svg class="stats-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Premium trend chart">`];
+
+  for (let i = 0; i <= 4; i++) {
+    const v = maxV - (span * i) / 4;
+    const y = toY(v);
+    parts.push(
+      `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + plotW}" y2="${y.toFixed(1)}" stroke="${grid}" stroke-width="1"/>`,
+      `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="${muted}" font-family="var(--font-mono)">${v >= 0 ? '+' : ''}${v.toFixed(1)}%</text>`
+    );
+  }
+
+  // Zero reference line
+  const zeroY = toY(0);
+  parts.push(
+    `<line x1="${padL}" y1="${zeroY.toFixed(1)}" x2="${padL + plotW}" y2="${zeroY.toFixed(1)}" stroke="${muted}" stroke-dasharray="4 4" stroke-opacity="0.55" stroke-width="1.2"/>`
+  );
+
+  const step = plotW / Math.max(1, buckets.length);
+  const labelEvery = Math.max(1, Math.ceil(buckets.length / 6));
+
+  const drawSeries = (getter, color, width) => {
+    const pts = buckets
+      .map((b, i) => {
+        const val = getter(b);
+        return val !== null ? { i, val, label: b.label } : null;
+      })
+      .filter(Boolean);
+    if (pts.length >= 2) {
+      const poly = pts
+        .map((pt) => `${(padL + pt.i * step + step / 2).toFixed(1)},${toY(pt.val).toFixed(1)}`)
+        .join(' ');
+      parts.push(
+        `<polyline fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" points="${poly}"/>`
+      );
+    }
+    pts.forEach((pt) => {
+      const cx = padL + pt.i * step + step / 2;
+      const cy = toY(pt.val);
+      parts.push(
+        `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.4" fill="${color}"><title>${escapeHtml(pt.label)}: ${escapeHtml(fmtPrem(pt.val))}</title></circle>`
+      );
+    });
+  };
+
+  drawSeries((b) => b.medianPremium, teal, 1.8);
+  drawSeries((b) => b.buyMedianPremium, lime, 2.3);
+  drawSeries((b) => b.sellMedianPremium, sell, 2.3);
+
+  buckets.forEach((b, i) => {
+    if (i % labelEvery === 0 || i === buckets.length - 1) {
+      const cx = padL + i * step + step / 2;
+      parts.push(
+        `<text x="${cx.toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10.5" fill="${muted}" font-family="var(--font-mono)">${escapeHtml(b.label)}</text>`
+      );
+    }
+  });
+
+  parts.push('</svg>');
+  wrap.innerHTML = parts.join('');
+}
+
+function renderStatsSplitAndFunnel() {
+  const d = state.statsData;
+  if (!d) return;
+
+  const splitEl = $('st-split-panel');
+  if (splitEl) {
+    const total = d.settled.totalTrades;
+    const buyPct = total > 0 ? Math.round((d.settled.buyTrades / total) * 100) : 50;
+    const sellPct = total > 0 ? 100 - buyPct : 50;
+    const buyVol = (d.timeline || []).reduce((s, b) => s + (b.buyVolumeSats || 0), 0);
+    const sellVol = (d.timeline || []).reduce((s, b) => s + (b.sellVolumeSats || 0), 0);
+    splitEl.innerHTML = `
+      <div class="stats-split-block">
+        <div class="stats-split-labels">
+          <span class="stats-split-buy-lbl">Buy ${total > 0 ? `${buyPct}%` : '—'} (${d.settled.buyTrades})</span>
+          <span class="stats-split-sell-lbl">Sell ${total > 0 ? `${sellPct}%` : '—'} (${d.settled.sellTrades})</span>
+        </div>
+        <div class="stats-split-bar">
+          <div class="stats-split-buy" style="width: ${total > 0 ? buyPct : 0}%"></div>
+          <div class="stats-split-sell" style="width: ${total > 0 ? sellPct : 0}%"></div>
+        </div>
+        <div class="stats-split-metrics">
+          <div class="stats-mini-box">
+            <span>Buy Volume / Med. Premium</span>
+            <strong>${escapeHtml(fmtSatsShort(buyVol))} · ${escapeHtml(fmtPrem(d.settled.buyMedianPremium))}</strong>
+          </div>
+          <div class="stats-mini-box">
+            <span>Sell Volume / Med. Premium</span>
+            <strong>${escapeHtml(fmtSatsShort(sellVol))} · ${escapeHtml(fmtPrem(d.settled.sellMedianPremium))}</strong>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  const funnelEl = $('st-funnel-panel');
+  if (funnelEl) {
+    const base = Math.max(1, d.listedCount, d.takenCount, d.settled.totalTrades);
+    const rows = [
+      {
+        label: 'Listed Orders',
+        count: d.listedCount,
+        pctLabel: '100%',
+        width: d.listedCount > 0 ? Math.round((d.listedCount / base) * 100) : 0,
+        color: 'var(--teal)'
+      },
+      {
+        label: 'Taken (In-Progress / Settled)',
+        count: d.takenCount,
+        pctLabel: d.listedCount > 0 ? `${((d.takenCount / d.listedCount) * 100).toFixed(1)}% of listed` : '—',
+        width: d.takenCount > 0 ? Math.max(4, Math.round((d.takenCount / base) * 100)) : 0,
+        color: 'var(--yellow)'
+      },
+      {
+        label: 'Settled (Success)',
+        count: d.settled.totalTrades,
+        pctLabel:
+          d.completionRate !== null
+            ? `${d.completionRate.toFixed(1)}% of taken · ${d.fillRate !== null ? `${d.fillRate.toFixed(1)}%` : '—'} of listed`
+            : '—',
+        width: d.settled.totalTrades > 0 ? Math.max(4, Math.round((d.settled.totalTrades / base) * 100)) : 0,
+        color: 'var(--lime)'
+      }
+    ];
+
+    funnelEl.innerHTML = `<div class="stats-funnel-list">${rows
+      .map(
+        (r) => `
+      <div class="stats-funnel-row">
+        <div class="stats-funnel-head">
+          <span>${escapeHtml(r.label)}</span>
+          <strong>${r.count.toLocaleString('en-US')} <span style="font-weight: 400; color: var(--text-secondary); font-size: 12px;">(${escapeHtml(r.pctLabel)})</span></strong>
+        </div>
+        <div class="stats-funnel-track">
+          <div class="stats-funnel-fill" style="width: ${r.width}%; background: ${r.color};"></div>
+        </div>
+      </div>`
+      )
+      .join('')}</div>`;
+  }
+}
+
+function renderStatsTables() {
+  const d = state.statsData;
+  if (!d) return;
+
+  // Currency table
+  const cBody = $('st-currency-tbody');
+  if (cBody) {
+    const { key, dir } = state.statsCurrencySort;
+    const totalVol = Math.max(1, d.settled.totalVolumeSats);
+    const rows = Object.entries(d.settled.byCurrency || {}).map(([currency, info]) => ({
+      currency,
+      ...info
+    }));
+
+    rows.sort((a, b) => {
+      const av = a[key] ?? -Infinity;
+      const bv = b[key] ?? -Infinity;
+      if (typeof av === 'string' && typeof bv === 'string') {
+        return dir === 'asc' ? av.localeCompare(bv) : bv.localeCompare(av);
+      }
+      return dir === 'asc' ? Number(av) - Number(bv) : Number(bv) - Number(av);
+    });
+
+    if (rows.length === 0) {
+      cBody.innerHTML = '<tr><td colspan="6" class="empty-cell">No settled trades in selected range.</td></tr>';
+    } else {
+      cBody.innerHTML = rows
+        .map((r) => {
+          const share = Math.round((r.volumeSats / totalVol) * 100);
+          return `<tr>
+            <td><span class="stats-curr-link" data-filter-curr="${escapeHtml(r.currency)}">${escapeHtml(r.currency)}</span></td>
+            <td>${r.trades} <span style="color: var(--text-secondary); font-size: 11.5px;">(${r.buyTrades}B/${r.sellTrades}S)</span></td>
+            <td class="mono">${escapeHtml(fmtSatsShort(r.volumeSats))}</td>
+            <td class="mono">${escapeHtml(fmtFiatShort(r.volumeFiat, r.currency))}</td>
+            <td class="mono">${escapeHtml(fmtPrem(r.medianPremium))}</td>
+            <td><span class="stats-share-bar"><span class="stats-share-fill" style="width:${share}%"></span></span>${share}%</td>
+          </tr>`;
+        })
+        .join('');
+    }
+  }
+
+  // Node table
+  const nBody = $('st-node-tbody');
+  if (nBody) {
+    const nodes = d.byNode || [];
+    if (nodes.length === 0) {
+      nBody.innerHTML = '<tr><td colspan="6" class="empty-cell">No node activity recorded for these filters.</td></tr>';
+    } else {
+      nBody.innerHTML = nodes
+        .map((n) => {
+          const up =
+            n.healthPercent !== null
+              ? `<span class="chip ${n.healthPercent >= 95 ? 'chip-lime' : 'chip-yellow'}">${n.healthPercent.toFixed(1)}%</span>`
+              : '<span style="color: var(--text-secondary);">—</span>';
+          return `<tr>
+            <td><strong>${escapeHtml(n.name)}</strong><div class="mono" style="font-size: 11px; color: var(--text-secondary);">${escapeHtml((n.npub || n.pubkey).slice(0, 16))}…</div></td>
+            <td>${n.trades} <span style="color: var(--text-secondary); font-size: 11.5px;">(${n.buyTrades}B/${n.sellTrades}S)</span></td>
+            <td>${n.listedCount}</td>
+            <td class="mono">${escapeHtml(fmtSatsShort(n.volumeSats))}</td>
+            <td class="mono">${escapeHtml(fmtPrem(n.medianPremium))}</td>
+            <td>${up}</td>
+          </tr>`;
+        })
+        .join('');
+    }
+  }
+}
+
+async function downloadStatsArtifact(url, fallbackName, btn) {
+  const prevText = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Exporting...';
+  }
+  try {
+    const res = await fetch(url, { credentials: 'same-origin' });
+    if (res.status === 401) {
+      showAuthGate('Your session expired. Sign in again.', false);
+      return;
+    }
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || `Export failed (${res.status})`);
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get('Content-Disposition') || '';
+    const match = disp.match(/filename="([^"]+)"/);
+    const filename = match ? match[1] : fallbackName;
+    const objUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+    toast(`Downloaded ${filename}`);
+  } catch (err) {
+    toast(err.message || 'Export failed', true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
+}
+
+function bindStatsEvents() {
+  const pillsWrap = $('stats-range-pills');
+  if (!pillsWrap) return;
+
+  pillsWrap.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-range]');
+    if (!btn) return;
+    const range = btn.dataset.range;
+    state.statsRange = range;
+    pillsWrap.querySelectorAll('button[data-range]').forEach((b) => b.classList.toggle('active', b === btn));
+    const customRow = $('stats-custom-dates');
+    if (range === 'custom') {
+      customRow.hidden = false;
+      const tz = state.statsTimezone || 'UTC';
+      const today = formatIsoDateInTimezone(Date.now(), tz);
+      const weekAgo = formatIsoDateInTimezone(Date.now() - 7 * 86400_000, tz);
+      if (!$('stats-from-date').value) $('stats-from-date').value = weekAgo;
+      if (!$('stats-to-date').value) $('stats-to-date').value = today;
+      state.statsFrom = $('stats-from-date').value;
+      state.statsTo = $('stats-to-date').value;
+    } else {
+      customRow.hidden = true;
+      loadStatsDashboard();
+    }
+  });
+
+  $('stats-apply-custom-btn').addEventListener('click', () => {
+    const from = $('stats-from-date').value;
+    const to = $('stats-to-date').value;
+    if (!from || !to) {
+      toast('Select both From and To dates', true);
+      return;
+    }
+    if (from > to) {
+      toast('From date must be on or before To date', true);
+      return;
+    }
+    const todayInTz = formatIsoDateInTimezone(Date.now(), state.statsTimezone || 'UTC');
+    if (from > todayInTz) {
+      toast('From date cannot be in the future', true);
+      return;
+    }
+    state.statsFrom = from;
+    state.statsTo = to;
+    state.statsRange = 'custom';
+    loadStatsDashboard();
+  });
+
+  $('stats-node-filter').addEventListener('change', (ev) => {
+    state.statsNode = ev.target.value;
+    loadStatsDashboard();
+  });
+
+  $('stats-side-filter').addEventListener('change', (ev) => {
+    state.statsSide = ev.target.value;
+    loadStatsDashboard();
+  });
+
+  $('stats-price-currency').addEventListener('change', (ev) => {
+    state.statsPriceCurrency = ev.target.value;
+    loadStatsDashboard();
+  });
+
+  $('stats-tz-filter').addEventListener('change', (ev) => {
+    state.statsTimezone = ev.target.value;
+    loadStatsDashboard();
+  });
+
+  $('stats-currency-chips').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-curr]');
+    if (!btn) return;
+    const curr = btn.dataset.curr;
+    if (!curr) {
+      state.statsCurrencies.clear();
+    } else if (state.statsCurrencies.has(curr)) {
+      state.statsCurrencies.delete(curr);
+    } else {
+      state.statsCurrencies.add(curr);
+    }
+    if (state.statsCurrencies.size === 1) {
+      state.statsPriceCurrency = Array.from(state.statsCurrencies)[0];
+    }
+    loadStatsDashboard();
+  });
+
+  $('st-metric-toggle').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-metric]');
+    if (!btn) return;
+    state.statsChartMetric = btn.dataset.metric;
+    $('st-metric-toggle').querySelectorAll('button[data-metric]').forEach((b) => b.classList.toggle('active', b === btn));
+    if (state.statsData) renderVolumePriceChart(state.statsData);
+  });
+
+  $('st-show-btc-price').addEventListener('change', (ev) => {
+    state.statsShowBtcPrice = Boolean(ev.target.checked);
+    if (state.statsData) renderVolumePriceChart(state.statsData);
+  });
+
+  $('st-heatmap-mode').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-hmode]');
+    if (!btn) return;
+    state.statsHeatmapMode = btn.dataset.hmode;
+    $('st-heatmap-mode').querySelectorAll('button[data-hmode]').forEach((b) => b.classList.toggle('active', b === btn));
+    if (state.statsData) renderHeatmapChart(state.statsData);
+  });
+
+  $('st-currency-table').querySelector('thead').addEventListener('click', (ev) => {
+    const th = ev.target.closest('th[data-sort]');
+    if (!th) return;
+    const key = th.dataset.sort;
+    if (state.statsCurrencySort.key === key) {
+      state.statsCurrencySort.dir = state.statsCurrencySort.dir === 'desc' ? 'asc' : 'desc';
+    } else {
+      state.statsCurrencySort = { key, dir: key === 'currency' ? 'asc' : 'desc' };
+    }
+    $('st-currency-table').querySelectorAll('th[data-sort]').forEach((el) => {
+      el.classList.remove('sorted-asc', 'sorted-desc');
+      if (el === th) el.classList.add(state.statsCurrencySort.dir === 'asc' ? 'sorted-asc' : 'sorted-desc');
+    });
+    renderStatsTables();
+  });
+
+  $('st-currency-tbody').addEventListener('click', (ev) => {
+    const link = ev.target.closest('[data-filter-curr]');
+    if (!link) return;
+    const curr = link.dataset.filterCurr;
+    state.statsCurrencies.clear();
+    state.statsCurrencies.add(curr);
+    state.statsPriceCurrency = curr;
+    loadStatsDashboard();
+  });
+
+  $('stats-refresh-btn').addEventListener('click', () => loadStatsDashboard());
+
+  $('stats-export-csv-btn').addEventListener('click', () => {
+    downloadStatsArtifact(
+      `/api/stats/export.csv?${buildStatsQueryParams({ mode: 'timeline' })}`,
+      'mostrifier-stats.csv',
+      $('stats-export-csv-btn')
+    );
+  });
+
+  $('stats-export-offers-csv-btn').addEventListener('click', () => {
+    downloadStatsArtifact(
+      `/api/stats/export.csv?${buildStatsQueryParams({ mode: 'offers' })}`,
+      'mostrifier-offers.csv',
+      $('stats-export-offers-csv-btn')
+    );
+  });
+
+  $('stats-export-png-btn').addEventListener('click', () => {
+    const theme = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+    downloadStatsArtifact(
+      `/api/stats/card.png?${buildStatsQueryParams({ theme })}`,
+      'mostrifier-stats-card.png',
+      $('stats-export-png-btn')
+    );
+  });
+}
+
 function escapeHtml(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
@@ -2179,6 +3242,7 @@ async function loadApp() {
   if (!state.appInitialized) {
     initNavigation();
     bindEvents();
+    bindStatsEvents();
     state.appInitialized = true;
   }
 
@@ -2199,6 +3263,15 @@ async function loadApp() {
       .join('');
     $('ds-timezone').innerHTML = tzOptionsHtml;
     $('ps-timezone').innerHTML = tzOptionsHtml;
+    if ($('stats-tz-filter')) {
+      $('stats-tz-filter').innerHTML = tzOptionsHtml;
+      state.statsTimezone =
+        state.statsTimezone ||
+        config.periodicSummary?.timezone ||
+        config.dailySummary?.timezone ||
+        'UTC';
+      $('stats-tz-filter').value = state.statsTimezone;
+    }
     $('rm-wa-cc').innerHTML = meta.countries
       .map((c) => `<option value="${escapeHtml(c.dialCode)}">${c.flag} ${escapeHtml(c.name)} (${escapeHtml(c.dialCode)})</option>`)
       .join('');
@@ -2216,6 +3289,13 @@ async function loadApp() {
       loadStatus().catch(() => {});
       loadOrders().catch(() => {});
     }, 15000);
+
+    if (state.statsPollTimer) clearInterval(state.statsPollTimer);
+    state.statsPollTimer = setInterval(() => {
+      if (state.activeTab === 'stats' && document.visibilityState !== 'hidden') {
+        scheduleSilentStatsRefresh(0);
+      }
+    }, 60000);
   } catch (err) {
     if ($('auth-gate').hidden) {
       toast(`Initialization error: ${err.message}`, true);

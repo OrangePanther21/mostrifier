@@ -139,6 +139,10 @@
           <span>Nodes &amp; Relays</span>
           <span class="nav-badge" id="nav-nodes-count">0</span>
         </button>
+        <button class="nav-item" data-tab="stats">
+          <span class="nav-icon-tile">📈</span>
+          <span>Statistics</span>
+        </button>
         <button class="nav-item" data-tab="summary">
           <span class="nav-icon-tile">📊</span>
           <span>Summaries</span>
@@ -451,6 +455,262 @@
               </label>
             </div>
             <button class="btn btn-primary btn-sm" id="save-relays-btn">Save &amp; Reconnect Relays</button>
+          </div>
+        </section>
+
+        <!-- STATISTICS TAB -->
+        <section class="tab-panel" id="tab-stats">
+          <div class="card stats-toolbar-card">
+            <div class="stats-toolbar-top">
+              <div class="stats-range-pills" id="stats-range-pills" role="group" aria-label="Time range">
+                <button type="button" class="stats-pill" data-range="24h">24h</button>
+                <button type="button" class="stats-pill active" data-range="7d">7d</button>
+                <button type="button" class="stats-pill" data-range="30d">30d</button>
+                <button type="button" class="stats-pill" data-range="90d">90d</button>
+                <button type="button" class="stats-pill" data-range="1y">1y</button>
+                <button type="button" class="stats-pill" data-range="all" title="All retained raw history (up to 760 days)">All retained</button>
+                <button type="button" class="stats-pill" data-range="custom">Custom</button>
+              </div>
+              <div class="stats-toolbar-actions">
+                <span class="chip chip-lime stats-live-chip" id="stats-live-chip" title="Live updates via SSE">
+                  <span class="status-dot ok"></span> Live
+                </span>
+                <button type="button" class="btn btn-secondary btn-sm" id="stats-refresh-btn">↻ Refresh</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="stats-export-png-btn">🖼 Download PNG Card</button>
+                <div class="stats-export-group">
+                  <button type="button" class="btn btn-secondary btn-sm" id="stats-export-csv-btn">⬇ CSV (Timeline)</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="stats-export-offers-csv-btn" title="Export anonymous per-offer rows">⬇ CSV (Offers)</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="stats-custom-dates" id="stats-custom-dates" hidden>
+              <div class="form-group">
+                <label for="stats-from-date">From</label>
+                <input type="date" id="stats-from-date">
+              </div>
+              <div class="form-group">
+                <label for="stats-to-date">To</label>
+                <input type="date" id="stats-to-date">
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="stats-apply-custom-btn">Apply Range</button>
+            </div>
+
+            <div class="stats-filters-row">
+              <div class="form-group">
+                <label for="stats-node-filter">Mostro Node</label>
+                <select id="stats-node-filter">
+                  <option value="monitored">Monitored nodes (default)</option>
+                  <option value="all">All discovered nodes</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="stats-side-filter">Order Side</label>
+                <select id="stats-side-filter">
+                  <option value="all">All (Buy &amp; Sell)</option>
+                  <option value="buy">Buy only</option>
+                  <option value="sell">Sell only</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="stats-price-currency">BTC Price Overlay</label>
+                <select id="stats-price-currency">
+                  <option value="USD">USD</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="stats-tz-filter">Timezone</label>
+                <select id="stats-tz-filter"></select>
+              </div>
+            </div>
+
+            <div class="stats-currency-bar">
+              <span class="stats-currency-label">Currencies:</span>
+              <div class="stats-currency-chips" id="stats-currency-chips"></div>
+            </div>
+          </div>
+
+          <!-- KPI Cards -->
+          <div class="stats-kpi-grid" id="stats-kpi-grid">
+            <div class="stat-card stats-kpi-card">
+              <div class="stats-kpi-top">
+                <span class="stat-label">Settled Volume</span>
+                <span class="stats-delta" id="st-kpi-vol-delta" hidden></span>
+              </div>
+              <span class="stat-value stats-kpi-lime" id="st-kpi-volume">—</span>
+              <span class="stat-meta" id="st-kpi-volume-sub">—</span>
+            </div>
+            <div class="stat-card stats-kpi-card">
+              <div class="stats-kpi-top">
+                <span class="stat-label">Settled Trades</span>
+                <span class="stats-delta" id="st-kpi-trades-delta" hidden></span>
+              </div>
+              <span class="stat-value" id="st-kpi-trades">—</span>
+              <span class="stat-meta" id="st-kpi-trades-sub">—</span>
+            </div>
+            <div class="stat-card stats-kpi-card">
+              <div class="stats-kpi-top">
+                <span class="stat-label">Trade Size</span>
+              </div>
+              <span class="stat-value" id="st-kpi-size">—</span>
+              <span class="stat-meta" id="st-kpi-size-sub">Median · Avg</span>
+            </div>
+            <div class="stat-card stats-kpi-card">
+              <div class="stats-kpi-top">
+                <span class="stat-label">Median Premium</span>
+              </div>
+              <span class="stat-value" id="st-kpi-premium">—</span>
+              <span class="stat-meta" id="st-kpi-premium-sub">Buy · Sell</span>
+            </div>
+            <div class="stat-card stats-kpi-card">
+              <div class="stats-kpi-top">
+                <span class="stat-label">Completion &amp; Fill</span>
+              </div>
+              <span class="stat-value" id="st-kpi-rates">—</span>
+              <span class="stat-meta" id="st-kpi-rates-sub">—</span>
+            </div>
+            <div class="stat-card stats-kpi-card">
+              <div class="stats-kpi-top">
+                <span class="stat-label">All-Time Cumulative</span>
+                <span class="chip" id="st-kpi-health-chip" hidden></span>
+              </div>
+              <span class="stat-value stats-kpi-orange" id="st-kpi-alltime">—</span>
+              <span class="stat-meta" id="st-kpi-alltime-sub">—</span>
+            </div>
+          </div>
+
+          <!-- Primary Chart: Volume / Trades + BTC Price Overlay -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Volume &amp; BTC Price Overlay</h2>
+                <p class="card-subtitle" id="st-volume-subtitle">Settled activity over time with BTC price reference</p>
+              </div>
+              <div class="stats-chart-controls">
+                <div class="stats-toggle-group" id="st-metric-toggle">
+                  <button type="button" class="stats-pill active" data-metric="volume">Volume (sats)</button>
+                  <button type="button" class="stats-pill" data-metric="trades">Trades</button>
+                  <button type="button" class="stats-pill" data-metric="listed">Listed</button>
+                </div>
+                <label class="stats-inline-check">
+                  <input type="checkbox" id="st-show-btc-price" checked>
+                  <span>BTC Price</span>
+                </label>
+              </div>
+            </div>
+            <div class="stats-chart-wrap" id="st-volume-chart"></div>
+            <div class="stats-chart-legend" id="st-volume-legend"></div>
+          </div>
+
+          <!-- Second row: Hourly Heatmap + Premium Trend -->
+          <div class="grid-2 stats-charts-row">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Hourly Activity Heatmap</h2>
+                  <p class="card-subtitle" id="st-heatmap-subtitle">Busiest hours &amp; days of week</p>
+                </div>
+                <div class="stats-toggle-group" id="st-heatmap-mode">
+                  <button type="button" class="stats-pill active" data-hmode="trades">Settled</button>
+                  <button type="button" class="stats-pill" data-hmode="listed">Listed</button>
+                </div>
+              </div>
+              <div class="stats-heatmap-wrap" id="st-heatmap-chart"></div>
+              <div class="stats-hour-bars" id="st-hour-bars"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Premium Trend (Buy vs. Sell)</h2>
+                  <p class="card-subtitle" id="st-premium-subtitle">Median settled premium % per bucket</p>
+                </div>
+              </div>
+              <div class="stats-chart-wrap" id="st-premium-chart"></div>
+              <div class="stats-chart-legend">
+                <span class="stats-legend-item"><span class="stats-dot" style="background: var(--lime);"></span> Buy median</span>
+                <span class="stats-legend-item"><span class="stats-dot" style="background: var(--sell);"></span> Sell median</span>
+                <span class="stats-legend-item"><span class="stats-dot" style="background: var(--teal);"></span> Overall median</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Third row: Buy/Sell Split + Order Funnel -->
+          <div class="grid-2 stats-charts-row">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Buy vs. Sell Split</h2>
+                  <p class="card-subtitle">Settled trade share and volume balance</p>
+                </div>
+              </div>
+              <div id="st-split-panel"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Order Funnel</h2>
+                  <p class="card-subtitle">Listed → Taken → Settled conversion</p>
+                </div>
+              </div>
+              <div id="st-funnel-panel"></div>
+            </div>
+          </div>
+
+          <!-- Fourth row: Currency Breakdown + Node Leaderboard -->
+          <div class="grid-2 stats-charts-row">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Currency Breakdown</h2>
+                  <p class="card-subtitle">Click a header to sort · click a currency to filter</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table stats-sortable-table" id="st-currency-table">
+                  <thead>
+                    <tr>
+                      <th data-sort="currency">Currency</th>
+                      <th data-sort="trades">Trades</th>
+                      <th data-sort="volumeSats" class="sorted-desc">Volume (sats)</th>
+                      <th data-sort="volumeFiat">Fiat Est.</th>
+                      <th data-sort="medianPremium">Med. Prem</th>
+                      <th>Share</th>
+                    </tr>
+                  </thead>
+                  <tbody id="st-currency-tbody">
+                    <tr><td colspan="6" class="empty-cell">Loading statistics...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Mostro Node Leaderboard</h2>
+                  <p class="card-subtitle">Settled volume, trades, and uptime across nodes</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table" id="st-node-table">
+                  <thead>
+                    <tr>
+                      <th>Node</th>
+                      <th>Trades</th>
+                      <th>Listed</th>
+                      <th>Volume (sats)</th>
+                      <th>Med. Prem</th>
+                      <th>Uptime</th>
+                    </tr>
+                  </thead>
+                  <tbody id="st-node-tbody">
+                    <tr><td colspan="6" class="empty-cell">Loading statistics...</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -1071,12 +1331,12 @@
             <div class="card-header">
               <div>
                 <h2 class="card-title">Maintenance</h2>
-                <p class="card-subtitle">Reset tracked orders or 24-hour rolling statistics</p>
+                <p class="card-subtitle">Clear tracked orders or permanently reset all historical statistics</p>
               </div>
             </div>
             <div style="display: flex; gap: 12px; flex-wrap: wrap;">
               <button class="btn btn-danger btn-sm" id="clear-orders-btn">Clear Tracked Order History</button>
-              <button class="btn btn-danger btn-sm" id="reset-stats-btn">Reset 24h Statistics</button>
+              <button class="btn btn-danger btn-sm" id="reset-stats-btn">Reset All Historical Statistics</button>
               <button class="btn btn-secondary btn-sm" id="retry-deletions-btn">Retry Failed Deletions</button>
             </div>
           </div>
