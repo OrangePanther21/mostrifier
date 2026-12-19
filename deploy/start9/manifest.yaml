@@ -1,7 +1,7 @@
 id: mostrifier
 title: Mostrifier
-version: 1.4.3
-release-notes: Include explicit PNG width and height metadata on WhatsApp image sends (with PNG IHDR fallback) so WhatsApp Desktop renders 4:5 periodic summary infographics without cropping.
+version: 1.5.0
+release-notes: Add real-time admin Statistics dashboard with BTC price overlay, 7x24 activity heatmap, premium trend, order funnel, CSV and PNG card exports, and 760-day raw history retention.
 license: mit
 wrapper-repo: https://github.com/OrangePanther21/mostrifier
 upstream-repo: https://github.com/OrangePanther21/mostrifier

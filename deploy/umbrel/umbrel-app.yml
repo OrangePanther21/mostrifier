@@ -2,7 +2,7 @@ manifestVersion: 1
 id: mostrifier
 category: finance
 name: Mostrifier
-version: "1.4.3"
+version: "1.5.0"
 tagline: Real-time WhatsApp, Telegram & Signal alerts for Mostro P2P orders
 description: >-
   Monitor Mostro P2P order books over Nostr (NIP-69)
@@ -40,6 +40,8 @@ permissions: []
 submitter: Orange Panther
 submission: https://github.com/getumbrel/umbrel-apps
 releaseNotes: >-
-  Version 1.4.3 - WhatsApp Desktop Infographic Aspect Ratio Fix
+  Version 1.5.0 - Real-Time Admin Statistics Dashboard
 
-  - Include explicit PNG width and height metadata on WhatsApp image sends (with PNG IHDR fallback) so WhatsApp Desktop renders 4:5 periodic summary infographics without cropping
+  - New authenticated Statistics tab with interactive filters (range presets, custom dates, node, side, currencies, timezone, and BTC price overlay)
+  - Volume/trades chart with hourly BTC price history (migration v7) and implied-price fallback, 7x24 activity heatmap, premium trend, order funnel, currency breakdown, and node leaderboard
+  - Live SSE updates, streaming anonymous CSV exports (timeline & per-offer), downloadable dark/light PNG analytics cards, and 760-day raw history retention for Year-over-Year comparisons

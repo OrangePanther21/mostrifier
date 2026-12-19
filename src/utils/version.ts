@@ -8,9 +8,9 @@ function loadAppVersion(): string {
   try {
     const pkgPath = path.resolve(__dirname, '../../package.json');
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
-    return pkg.version || '1.4.3';
+    return pkg.version || '1.5.0';
   } catch {
-    return '1.4.3';
+    return '1.5.0';
   }
 }
 

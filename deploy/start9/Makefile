@@ -1,7 +1,7 @@
 # StartOS s9pk packaging Makefile
 # Requires: docker buildx, start-sdk (https://github.com/Start9Labs/start-os)
 PKG_ID := mostrifier
-PKG_VERSION := 1.4.3
+PKG_VERSION := 1.5.0
 TS_FILES := $(shell find ./scripts -name '*.ts')
 
 .DELETE_ON_ERROR:
